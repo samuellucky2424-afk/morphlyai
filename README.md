@@ -8,7 +8,7 @@ From this directory, run `npm ci` and `npm start` with Node.js 24 or later, then
 
 ## Hosted workspace
 
-The [public Morphly site](https://morphly-ai-demo.vercel.app/) introduces the features and pricing and links to the [Vercel-protected workspace](https://morphly-ai-demo-lus-projects-b2662b64.vercel.app/). The hosted API uses Supabase Auth and PostgreSQL. Guest demo runs are available only with live mode off.
+Open the [live Morphly workspace](https://ai.morphly.fun/) or the [admin dashboard](https://ai.morphly.fun/admin). The hosted API uses Supabase Auth and PostgreSQL. Guest demo runs are available only with live mode off.
 
 Vercel runs `npm run build:site` to create the public pages, `robots.txt`, and `sitemap.xml`. The sitemap lists only the public landing pages. Set `MORPHLY_GOOGLE_SITE_VERIFICATION` and `MORPHLY_BING_SITE_VERIFICATION` to the respective verification tag values, redeploy, and submit the sitemap in the two webmaster dashboards. Set `MORPHLY_CLARITY_PROJECT_ID` to enable opt-in Clarity analytics on the public site. The workspace and payment routes do not load Clarity. Set `MORPHLY_TRUSTPILOT_URL` to the claimed business profile’s review URL to expose it in the public footer.
 

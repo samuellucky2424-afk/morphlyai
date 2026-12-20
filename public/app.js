@@ -75,6 +75,7 @@ let checkoutBusy = false;
 const checkoutRequests = new Map();
 let authMode = 'login';
 let authBusy = false;
+let authLinks = false;
 let forceBuild = false;
 let previewTab = 'preview';
 let mobilePreview = false;
@@ -733,6 +734,7 @@ function applyProfileName(name) {
 }
 
 function loadWorkspace(session) {
+  authLinks = session.authLinks === true;
   editDraft = null;
   account = session.account;
   liveMode = Boolean(session.live);
@@ -761,7 +763,8 @@ function loadWorkspace(session) {
     threads = session.history.threads;
     busy = session.history.pendingRun;
     activeId = busy?.threadId || (media.matches ? null : Object.keys(threads).at(-1) || null);
-    applyProfileName(readStorage(localStorage, 'morphly-profile-name:' + account.id, null) || account.email.split('@')[0]);
+    applyProfileName(readStorage(localStorage, 'morphly-profile-name:' + account.id, null) ||
+      readStorage(localStorage, 'morphly-account-name:' + account.id, null) || account.email.split('@')[0]);
     el('profile-caption').textContent = 'My workspace';
     el('account-email').textContent = account.email;
     el('greeting').textContent = 'Welcome back';
@@ -773,9 +776,13 @@ function loadWorkspace(session) {
     walletState = null;
     userChoseView = true;
     el('profile-name').textContent = 'Guest';
+    el('profile-caption').textContent = 'Log in or sign up';
     el('greeting').textContent = 'Welcome to Morphly';
     el('sidebar-balance').textContent = 'Log in to view credits';
   } else {
+    el('profile-name').textContent = 'Demo';
+    el('profile-caption').textContent = 'Local workspace';
+    el('greeting').textContent = 'Good morning, Demo';
     threads = readStorage(localStorage, 'morphly-threads-v1', { northwind: sample });
     busy = readStorage(sessionStorage, 'morphly-run-v1', null);
     activeId = readStorage(localStorage, 'morphly-active-v1', undefined);
@@ -833,24 +840,57 @@ function setPasswordVisible(visible) {
   el('toggle-password').setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
 }
 
+function setAuthStatus(message) {
+  el('auth-status').textContent = message;
+  el('auth-status').hidden = !message;
+}
+
+function setAuthBusy(value) {
+  authBusy = value;
+  for (const id of ['auth-submit', 'auth-switch', 'auth-google', 'auth-forgot', 'auth-close']) el(id).disabled = value;
+}
+
+const accountForms = {
+  login: { title: 'Log in', detail: 'Open your Morphly workspace.', submit: 'Log in', switchLabel: 'New to Morphly?', next: 'Sign up' },
+  signup: { title: 'Create an account', detail: 'Set up your Morphly workspace.', submit: 'Create account', switchLabel: 'Already have an account?', next: 'Log in' },
+  forgot: { title: 'Forgot password?', detail: 'Enter the email address you use for Morphly.', submit: 'Send reset link', next: 'Back to log in' },
+  reset: { title: 'Choose a new password', detail: 'Enter and confirm your new password.', submit: 'Save new password', next: 'Back to log in' },
+};
+
 function showAuth(nextMode) {
   authMode = nextMode;
   const signup = nextMode === 'signup';
+  const login = nextMode === 'login';
+  const reset = nextMode === 'reset';
+  const addingPassword = signup || reset;
   const password = el('auth-password');
-  el('auth-title').textContent = signup ? 'Create an account' : 'Log in';
-  el('auth-detail').textContent = signup && !liveMode ? 'Start with your own workspace and demo credits.' : 'Open your Morphly workspace.';
-  el('auth-submit').textContent = signup ? 'Create account' : 'Log in';
-  el('auth-switch-label').textContent = signup ? 'Already have an account?' : 'New to Morphly?';
-  el('auth-switch').textContent = signup ? 'Log in' : 'Sign up';
-  el('password-hint').hidden = !signup;
-  password.autocomplete = signup ? 'new-password' : 'current-password';
-  password.setAttribute('aria-describedby', signup ? 'password-hint' : 'auth-error');
-  password.minLength = signup ? 12 : 1;
+  const form = accountForms[nextMode];
+  el('auth-title').textContent = form.title;
+  el('auth-detail').textContent = form.detail;
+  el('auth-submit').textContent = form.submit;
+  el('auth-switch-label').textContent = form.switchLabel || '';
+  el('auth-switch').textContent = form.next;
+  el('auth-google').hidden = !authLinks || !(login || signup);
+  el('auth-forgot').hidden = !authLinks || !login;
+  el('password-hint').hidden = !addingPassword;
+  for (const [id, visible] of Object.entries({ name: signup, email: !reset, password: nextMode !== 'forgot', confirm: addingPassword })) {
+    const field = el('auth-' + id);
+    field.disabled = !visible;
+    field.required = visible;
+    el('auth-' + id + '-field').hidden = !visible;
+  }
+  password.autocomplete = addingPassword ? 'new-password' : 'current-password';
+  el('auth-email').autocomplete = signup || nextMode === 'forgot' ? 'email' : 'username';
+  password.setAttribute('aria-describedby', addingPassword ? 'password-hint' : 'auth-error');
+  password.minLength = addingPassword ? 12 : 1;
+  password.maxLength = addingPassword ? 72 : 128;
   password.value = '';
+  el('auth-confirm').value = '';
   setPasswordVisible(false);
   setAuthError('');
+  setAuthStatus('');
   if (!el('auth-dialog').open) el('auth-dialog').showModal();
-  el('auth-email').focus();
+  el(signup ? 'auth-name' : reset ? 'auth-password' : 'auth-email').focus();
 }
 
 function refreshAfterAuth(destination) {
@@ -1096,37 +1136,66 @@ el('memory-form').addEventListener('submit', event => {
   void updateMemories({ content: el('memory-input').value });
 });
 el('auth-switch').addEventListener('click', () => showAuth(authMode === 'login' ? 'signup' : 'login'));
+el('auth-forgot').addEventListener('click', () => showAuth('forgot'));
+el('auth-google').addEventListener('click', async () => {
+  if (authBusy) return;
+  setAuthBusy(true);
+  setAuthError('');
+  try {
+    const result = await api('auth/google', {});
+    location.assign(result.destination);
+  } catch (error) {
+    setAuthError(error.status ? error.message : 'Google sign-in could not start. Try again.');
+    setAuthBusy(false);
+  }
+});
 el('toggle-password').addEventListener('click', () => setPasswordVisible(el('auth-password').type === 'password'));
+el('auth-dialog').addEventListener('cancel', event => { if (authBusy) event.preventDefault(); });
 el('auth-dialog').addEventListener('close', () => {
   el('auth-password').value = '';
+  el('auth-confirm').value = '';
   setPasswordVisible(false);
   setAuthError('');
+  setAuthStatus('');
 });
 el('auth-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (authBusy) return;
-  authBusy = true;
-  el('auth-submit').disabled = true;
-  el('auth-switch').disabled = true;
+  const signup = authMode === 'signup';
+  const reset = authMode === 'reset';
+  const password = el('auth-password').value;
+  const passwordConfirmation = el('auth-confirm').value;
+  if ((signup || reset) && password !== passwordConfirmation) {
+    setAuthError('Passwords must match.');
+    el('auth-confirm').focus();
+    return;
+  }
+  setAuthBusy(true);
   setAuthError('');
+  setAuthStatus('');
   try {
     const result = await api('auth/' + authMode, {
-      email: el('auth-email').value, password: el('auth-password').value,
-      ...(authMode === 'signup' && referral ? { referral } : {}),
+      ...(!reset && { email: el('auth-email').value }),
+      ...(authMode !== 'forgot' && { password }),
+      ...((signup || reset) && { passwordConfirmation }),
+      ...(signup && { name: el('auth-name').value, ...(referral && { referral }) }),
     });
-    if (result.verifyEmail) {
+    if (result.requested) {
+      setAuthStatus('If there’s an account for this address, we’ll email a reset link. Open it in this browser.');
+    } else if (result.changed) {
+      refreshAfterAuth('/?auth=password-updated');
+    } else if (result.verifyEmail) {
       showAuth('login');
-      setAuthError('Check your email to confirm the account, then log in.');
+      setAuthStatus('Check your email to confirm the account, then log in.');
     } else {
+      if (result.account?.name) writeStorage(localStorage, 'morphly-account-name:' + result.account.id, result.account.name);
       refreshAfterAuth(adminLogin ? '/admin' : undefined);
     }
   } catch (error) {
+    if (reset && (error.status === 400 || error.status === 401)) showAuth('forgot');
     setAuthError(error.status ? error.message : 'Morphly could not connect. Try again.');
-    el('auth-password').focus();
   } finally {
-    authBusy = false;
-    el('auth-submit').disabled = false;
-    el('auth-switch').disabled = false;
+    setAuthBusy(false);
   }
 });
 el('logout').addEventListener('click', async () => {
@@ -1270,10 +1339,22 @@ if (new URLSearchParams(location.hash.slice(1)).has('access_token')) {
 setTheme(readStorage(localStorage, 'morphly-theme-v1', 'light'));
 setWorkspacePet(Boolean(readStorage(localStorage, 'morphly-pet-visible-v1', false)));
 setDrawer(false);
-render();
+el('workspace-retry').addEventListener('click', () => location.reload());
 try {
   loadWorkspace(await withRetry(() => api('session')));
-  if (!account && liveMode && (adminLogin || referral)) showAuth(adminLogin ? 'login' : 'signup');
+  el('workspace-loading').hidden = true;
+  el('app').hidden = false;
+  const authReturn = launchParams.get('auth');
+  if (authLinks && authReturn === 'reset') showAuth('reset');
+  else if (authLinks && ['google-failed', 'reset-expired', 'password-updated'].includes(authReturn)) {
+    const cleaned = new URL(location.href);
+    cleaned.searchParams.delete('auth');
+    history.replaceState(null, '', cleaned);
+    showAuth(authReturn === 'reset-expired' ? 'forgot' : 'login');
+    if (authReturn === 'password-updated') setAuthStatus('Password updated. Log in with your new password.');
+    else if (authReturn === 'reset-expired') setAuthError('Open the reset link in the browser where you requested it, or request a new link.');
+    else setAuthError('Google sign-in could not finish. Try again.');
+  } else if (!account && liveMode && (adminLogin || referral)) showAuth(adminLogin ? 'login' : 'signup');
   if (busy) void runJob(busy);
   if (liveMode && modelState?.job?.status === 'pending') void startModel();
   if (liveMode) {
@@ -1286,5 +1367,9 @@ try {
     }
   }
 } catch {
-  showError('Morphly could not load your workspace. Reload to try again.');
+  el('app').hidden = true;
+  el('workspace-loading').hidden = false;
+  el('workspace-spinner').hidden = true;
+  el('workspace-loading-status').textContent = 'Morphly could not load your workspace.';
+  el('workspace-retry').hidden = false;
 }

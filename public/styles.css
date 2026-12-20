@@ -58,6 +58,9 @@ button, a { -webkit-tap-highlight-color: transparent; }
 a { color: inherit; }
 button { border: 0; background: transparent; }
 [hidden] { display: none !important; }
+.workspace-loading { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 11px; text-align: center; padding: 24px; }
+.workspace-loading > div { display: flex; align-items: center; gap: 9px; font-size: 21px; }
+.workspace-loading p { margin: 0; color: var(--muted); }
 [data-icon] { display: inline-grid; place-items: center; flex: 0 0 auto; }
 [data-icon] > svg { display: block; width: 1em; height: 1em; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
@@ -289,6 +292,11 @@ button { border: 0; background: transparent; }
 .model-dialog > p { margin: 0; color: var(--muted); }
 .auth-dialog { max-width: 410px; padding: 23px; overflow-wrap: anywhere; }
 .auth-form { display: grid; gap: 7px; }
+.auth-field { display: grid; gap: 5px; }
+.auth-field + .auth-field:not([hidden]) { margin-top: 4px; }
+.auth-google { width: 100%; min-height: 44px; margin-bottom: 14px; border: 1px solid var(--line-strong); border-radius: 100px; background: var(--surface); font-weight: 650; }
+.auth-google:hover:not(:disabled) { background: var(--selected); }
+.auth-forgot { justify-self: start; margin-left: -10px; }
 .auth-form label { font-size: 14px; font-weight: 650; }
 .auth-form label:not(:first-child) { margin-top: 6px; }
 .auth-form input { min-width: 0; width: 100%; min-height: 43px; padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: 16px; }

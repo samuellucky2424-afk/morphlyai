@@ -62,6 +62,8 @@ Use **Sign up** with an email and a password of at least 12 characters. Local si
 
 Local passwords use salted [scrypt](https://nodejs.org/api/crypto.html#cryptoscryptpassword-salt-keylen-options) hashes. Supabase handles hosted passwords. Hosted preview sessions use Secure, HttpOnly, host-only cookies, expire after one hour, and are revoked at sign-out. The model receives up to four completed turns from the current conversation and six explicitly saved memories belonging to the current account, within the worker's input limit.
 
+For hosted Google sign-in and password recovery, set the Supabase Site URL to `MORPHLY_CUSTOM_ORIGIN` and allow that origin's exact `/api/auth/google/callback` and `/api/auth/recover/callback` URLs. Enable the Google provider in Supabase with a web OAuth client whose redirect URI is the Supabase project's `/auth/v1/callback` URL. Configure custom SMTP for public confirmation and recovery emails. Recovery links must be opened in the browser that requested them. A successful reset revokes existing Morphly sessions.
+
 ## Demo credits
 
 Each account and browser guest wallet starts with 8,000 demo credits. The wallet displays available, reserved, and spent credits as well as the latest 50 ledger entries. For example, a Build run reserves 52 credits. On success, Morphly records a 40-credit charge and returns the remaining 12. A cancelled, failed, or interrupted demo run returns the full reservation.

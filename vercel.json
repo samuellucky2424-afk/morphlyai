@@ -33,6 +33,7 @@
     { "source": "/api/credits/:action", "destination": "/api/gateway?route=credits/:action" },
     { "source": "/api/payments/webhook", "destination": "/api/gateway?route=payments/webhook" },
     { "source": "/api/payments/webhook/sandbox", "destination": "/api/gateway?route=payments/webhook/sandbox" },
+    { "source": "/api/auth/:action(google|recover)/callback", "destination": "/api/gateway?route=auth/:action/callback" },
     { "source": "/api/auth/:action", "destination": "/api/gateway?route=auth/:action" },
     { "source": "/api/jobs", "destination": "/api/gateway?route=jobs" },
     { "source": "/api/jobs/:id", "destination": "/api/gateway?route=jobs/:id" },

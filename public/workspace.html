@@ -11,7 +11,13 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <div class="app" id="app">
+  <section class="workspace-loading" id="workspace-loading" aria-label="Workspace status">
+    <div><span class="model-spinner" id="workspace-spinner" aria-hidden="true"></span><strong>Morphly</strong></div>
+    <p id="workspace-loading-status" role="status">Loading your workspace…</p>
+    <button type="button" id="workspace-retry" class="auth-primary" hidden>Retry</button>
+  </section>
+  <noscript><p>Morphly needs JavaScript to open your workspace.</p></noscript>
+  <div class="app" id="app" hidden>
     <button class="drawer-scrim" id="scrim" aria-label="Close navigation" hidden></button>
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
       <a href="/" class="brand" aria-label="Morphly home"><span class="brand-mark" data-icon="mark"></span><span>Morphly</span></a>
@@ -25,14 +31,14 @@
       </section>
       <footer class="sidebar-footer">
         <button class="wallet-card" data-wallet>
-          <span class="wallet-meta"><span>Wallet</span><span id="wallet-kind">Demo</span></span>
+          <span class="wallet-meta"><span>Wallet</span><span id="wallet-kind"></span></span>
           <strong id="sidebar-balance">Loading credits…</strong>
           <span class="wallet-track"><span id="wallet-fill"></span></span>
         </button>
         <div class="profile">
           <button class="profile-button" id="sidebar-account" type="button" aria-label="Open account menu" aria-controls="account-menu" aria-expanded="false">
             <span class="avatar" id="profile-avatar">M</span>
-            <span class="profile-label"><strong id="profile-name">Demo</strong><small id="profile-caption">Local workspace</small></span>
+            <span class="profile-label"><strong id="profile-name"></strong><small id="profile-caption"></small></span>
           </button>
           <button class="icon-button theme-button" id="theme" aria-label="Switch to dark theme" data-icon="moon"></button>
         </div>
@@ -59,7 +65,7 @@
           </div>
           <section class="home" id="home" aria-labelledby="greeting">
             <p class="tagline">The workspace for the model you run.</p>
-            <h1 id="greeting">Good morning, Demo</h1>
+            <h1 id="greeting">Welcome to Morphly</h1>
           </section>
           <section class="messages" id="messages" aria-label="Conversation" aria-live="polite"></section>
           <section class="template-library" id="template-library" hidden>
@@ -191,18 +197,33 @@
         <h2 id="auth-title">Log in</h2>
         <p id="auth-detail">Open your Morphly workspace.</p>
       </div>
-      <form method="dialog"><button class="icon-button" aria-label="Close account form" data-icon="close"></button></form>
+      <form method="dialog"><button class="icon-button" id="auth-close" aria-label="Close account form" data-icon="close"></button></form>
     </div>
+    <button type="button" id="auth-google" class="auth-google" hidden>Continue with Google</button>
     <form class="auth-form" id="auth-form">
-      <label for="auth-email">Email</label>
-      <input type="email" id="auth-email" name="email" autocomplete="username" maxlength="254" required>
-      <label for="auth-password">Password</label>
-      <div class="password-field">
-        <input type="password" id="auth-password" name="password" autocomplete="current-password" maxlength="128" required>
-        <button type="button" id="toggle-password" class="auth-link" aria-pressed="false">Show</button>
+      <div class="auth-field" id="auth-name-field" hidden>
+        <label for="auth-name">Name</label>
+        <input id="auth-name" name="name" autocomplete="name" maxlength="80">
+      </div>
+      <div class="auth-field" id="auth-email-field">
+        <label for="auth-email">Email address</label>
+        <input type="email" id="auth-email" name="email" autocomplete="username" maxlength="254" required>
+      </div>
+      <div class="auth-field" id="auth-password-field">
+        <label for="auth-password">Password</label>
+        <div class="password-field">
+          <input type="password" id="auth-password" name="password" autocomplete="current-password" maxlength="128" required>
+          <button type="button" id="toggle-password" class="auth-link" aria-pressed="false">Show</button>
+        </div>
+      </div>
+      <div class="auth-field" id="auth-confirm-field" hidden>
+        <label for="auth-confirm">Confirm password</label>
+        <input type="password" id="auth-confirm" name="passwordConfirmation" autocomplete="new-password" maxlength="72">
       </div>
       <p id="password-hint" class="auth-hint" hidden>Use at least 12 characters.</p>
+      <button type="button" id="auth-forgot" class="auth-link auth-forgot" hidden>Forgot password?</button>
       <p id="auth-error" class="auth-error" role="alert" hidden></p>
+      <p id="auth-status" class="auth-hint" role="status" hidden></p>
       <button type="submit" id="auth-submit" class="auth-primary">Log in</button>
     </form>
     <p class="auth-alternate"><span id="auth-switch-label">New to Morphly?</span> <button type="button" id="auth-switch" class="auth-link">Sign up</button></p>

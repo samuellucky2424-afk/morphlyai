@@ -7,6 +7,7 @@ import { demoChatAdvice } from './providers.js';
 import { createPayments, sandboxBachsEnv } from './payments.js';
 import { requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
 import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
+import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
 
 const initialCredits = 8000;
 const idleMinutes = 15;
@@ -31,7 +32,7 @@ function databaseIssue(status) {
 }
 
 function sessionToken(request) {
-  return request.headers.get('cookie')?.split(/;\s*/).find(item => item.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+  return authCookie(request, cookieName);
 }
 
 function publicJob(row) {
@@ -183,64 +184,29 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return account || null;
   }
 
-  async function authentication(request, route, origin) {
-    const previous = sessionToken(request);
-    if (route === 'auth/logout') {
-      if (tokenPattern.test(previous || '')) await database(sql => sql`
-        delete from morphly_workspace.preview_sessions where token_hash = ${toHash(previous)}
-      `);
-      return send({ account: null }, 200, { 'Set-Cookie': sessionCookie('', 0) });
-    }
-    const signup = route === 'auth/signup';
-    const body = await requestJson(request, 4096);
-    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-    const password = body?.password;
-    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-        typeof password !== 'string' || password.length < (signup ? 12 : 1) || password.length > 128) {
-      throw new PreviewError(400, signup ? 'Use a valid email and a password of 12 to 128 characters.' : 'Enter your email and password.');
-    }
+  async function rateLimit(request, scope, email, maximum = 12) {
     const address = request.headers.get('x-vercel-forwarded-for')?.slice(0, 128) || 'unavailable';
-    const identityBucket = toHash('email:' + email);
-    const addressBucket = toHash('ip:' + address);
+    const buckets = [toHash(scope + ':ip:' + address)];
+    if (email) buckets.push(toHash(scope + ':email:' + email));
     const allowed = await database(async sql => {
       const [limit] = await sql`
         with hits as (
           insert into morphly_workspace.preview_auth_limits as limits(bucket, attempts, expires_at)
-          select bucket, 1, now() + interval '5 minutes' from unnest(${[addressBucket, identityBucket]}::text[]) bucket order by bucket
+          select bucket, 1, now() + interval '5 minutes' from unnest(${buckets}::text[]) bucket order by bucket
           on conflict (bucket) do update set
             attempts = case when limits.expires_at > now() then least(limits.attempts + 1, 100) else 1 end,
             expires_at = case when limits.expires_at > now() then limits.expires_at else excluded.expires_at end
           returning attempts
         )
-        select max(attempts) <= 12 as allowed from hits
+        select max(attempts) <= ${maximum} as allowed from hits
       `;
       return limit.allowed;
     });
-    if (!allowed) throw new PreviewError(429, 'Too many sign-in attempts. Try again in a few minutes.');
-    const url = new URL(signup ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', authURL);
-    if (signup) url.searchParams.set('redirect_to', origin);
-    const response = await transport(url, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SUPABASE_PUBLISHABLE_KEY },
-      body: JSON.stringify({ email, password }), redirect: 'error', signal: AbortSignal.timeout(6500),
-    });
-    if (response.status === 429) throw new PreviewError(429, 'Too many authentication attempts. Try again later.');
-    if (response.status >= 500) throw new PreviewError(503, 'Sign-in is temporarily unavailable.');
-    if (signup) {
-      if (!response.ok) throw new PreviewError(400, 'Could not create the account. Check the email and password.');
-      if (live && uuid.test(body.referral || '')) {
-        const signupResult = await response.json().catch(() => null);
-        const newUser = signupResult?.user ?? signupResult;
-        if (uuid.test(newUser?.id || '') && Array.isArray(newUser.identities) && newUser.identities.length) {
-          await database(sql => recordReferral(sql, body.referral, newUser.id, email)).catch(() => {
-            console.error('Morphly referral attribution could not be recorded.');
-          });
-        }
-      }
-      return send({ verifyEmail: true }, 202);
-    }
-    if (!response.ok) throw new PreviewError(401, 'Email or password is incorrect.');
-    const { user } = await response.json();
-    if (!uuid.test(user?.id || '') || !user.email_confirmed_at) throw new PreviewError(401, 'Confirm your email first.');
+    if (!allowed) throw new PreviewError(429, 'Too many attempts. Try again in a few minutes.');
+  }
+
+  async function startSession(request, user) {
+    const previous = sessionToken(request);
     const token = randomBytes(32).toString('hex');
     await database(async sql => {
       await ensureWallet(sql, user.id);
@@ -252,7 +218,64 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         values (${toHash(token)}, ${user.id}, ${user.email}, now() + interval '1 hour')
       `;
     });
-    return send({ account: { id: user.id, email: user.email } }, 200, { 'Set-Cookie': sessionCookie(token, 3600) });
+    return sessionCookie(token, 3600);
+  }
+
+  const mainAuthOrigin = env.MORPHLY_CUSTOM_ORIGIN;
+  const authLinks = createAuthLinks({ origin: mainAuthOrigin, authURL, key: SUPABASE_PUBLISHABLE_KEY,
+    transport, rateLimit, startSession, expiredSessionCookie: sessionCookie('', 0),
+    revokeSessions: owner => database(sql => sql`delete from morphly_workspace.preview_sessions where owner_id = ${owner}`),
+  });
+
+  async function authentication(request, route, origin) {
+    if (route === 'auth/logout') {
+      const previous = sessionToken(request);
+      if (tokenPattern.test(previous || '')) await database(sql => sql`
+        delete from morphly_workspace.preview_sessions where token_hash = ${toHash(previous)}
+      `);
+      return send({ account: null }, 200, { 'Set-Cookie': sessionCookie('', 0) });
+    }
+    const signup = route === 'auth/signup';
+    const body = await requestJson(request, 4096);
+    const email = normalizedEmail(body?.email);
+    const name = signup ? normalizedName(body?.name) : '';
+    const password = signup ? newPassword(body) : body?.password;
+    if (!email || typeof password !== 'string' || !password || password.length > 128 || (signup && !name)) {
+      throw new PreviewError(400, signup ? 'Enter your name and a valid email address.' : 'Enter your email and password.');
+    }
+    await rateLimit(request, 'credentials', email);
+    const url = new URL(signup ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', authURL);
+    if (signup) url.searchParams.set('redirect_to', origin);
+    const response = await transport(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SUPABASE_PUBLISHABLE_KEY },
+      body: JSON.stringify({ email, password, ...(signup && { data: { full_name: name } }) }),
+      redirect: 'error', signal: AbortSignal.timeout(6500),
+    });
+    if (response.status === 429) throw new PreviewError(429, 'Too many authentication attempts. Try again later.');
+    if (response.status >= 500) throw new PreviewError(503, 'Sign-in is temporarily unavailable.');
+    if (signup) {
+      const signupResult = await response.json().catch(() => null);
+      if (['email_exists', 'user_already_exists', 'user_already_registered'].includes(signupResult?.error_code)) {
+        return send({ verifyEmail: true }, 202);
+      }
+      if (!response.ok) throw new PreviewError(400, 'Could not create the account. Check the email and password.');
+      if (live && uuid.test(body.referral || '')) {
+        const newUser = signupResult?.user ?? signupResult;
+        if (uuid.test(newUser?.id || '') && Array.isArray(newUser.identities) && newUser.identities.length) {
+          await database(sql => recordReferral(sql, body.referral, newUser.id, email)).catch(() => {
+            console.error('Morphly referral attribution could not be recorded.');
+          });
+        }
+      }
+      return send({ verifyEmail: true }, 202);
+    }
+    if (!response.ok) throw new PreviewError(401, 'Email or password is incorrect.');
+    const { user } = await response.json();
+    if (!uuid.test(user?.id || '') || !normalizedEmail(user.email) || !user.email_confirmed_at) {
+      throw new PreviewError(401, 'Confirm your email first.');
+    }
+    return send({ account: { id: user.id, email: user.email, name: normalizedName(user.user_metadata?.full_name) } },
+      200, { 'Set-Cookie': await startSession(request, user) });
   }
 
   async function memory(request, owner) {
@@ -729,11 +752,17 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     },
 
     async handle(request, route, url) {
+      if (['auth/google', 'auth/google/callback', 'auth/forgot', 'auth/recover/callback', 'auth/reset'].includes(route)) {
+        return authLinks(request, route, url);
+      }
       if (['auth/login', 'auth/signup', 'auth/logout'].includes(route) && request.method === 'POST') {
         return authentication(request, route, url.origin);
       }
       const account = await accountFor(request);
       if (!account && route.startsWith('admin/')) throw new PreviewError(401, 'Sign in to your Morphly workspace.');
+      if (!account && route === 'session' && request.method === 'GET' && live) {
+        return send({ account: null, authAvailable: true, live, authLinks: url.origin === mainAuthOrigin });
+      }
       if (!account) return null;
       if (request.headers.has('x-morphly-workspace') && request.headers.get('x-morphly-workspace') !== account.id) {
         throw new PreviewError(409, 'Your session changed. Reload Morphly.');
@@ -752,7 +781,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (route === 'session' && request.method === 'GET') {
         if (live) await database(sql => ensureWallet(sql, account.id));
         return send({
-          account, authAvailable: true, live,
+          account, authAvailable: true, live, authLinks: url.origin === mainAuthOrigin,
           provider: hasModelAccess(account.id) ? (hosted ? 'experiential' : 'runpod') : live ? null : 'demo',
           modelName: hasModelAccess(account.id) && !hosted ? inference.model : null, memoryAvailable: true,
           history: !url.searchParams.has('wallet') ? await readHistory(account.id) : null,

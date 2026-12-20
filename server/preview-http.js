@@ -98,7 +98,10 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env })
         if (!cloud) throw new PreviewError(503, 'Payments are unavailable.');
         return await cloud.webhook(request, route === 'payments/webhook/sandbox');
       }
-      if (!origins.has(url.origin) || ['cross-site','same-site'].includes(request.headers.get('sec-fetch-site')) ||
+      const callback = request.method === 'GET' && url.origin === env.MORPHLY_CUSTOM_ORIGIN &&
+        ['auth/google/callback', 'auth/recover/callback'].includes(route) &&
+        [null, 'navigate'].includes(request.headers.get('sec-fetch-mode'));
+      if (!origins.has(url.origin) || (!callback && ['cross-site','same-site'].includes(request.headers.get('sec-fetch-site'))) ||
           (request.method !== 'GET' && request.headers.get('origin') !== url.origin)) {
         throw new PreviewError(403, 'Request origin rejected.');
       }

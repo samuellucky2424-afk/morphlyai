@@ -1,0 +1,7 @@
+FROM python:3.11-slim-bookworm@sha256:0f6686ddd2ccdb042d2b5b15f1cc6f015b2fdf5dc159fcccd9d4ad9d70904898
+
+RUN pip install --no-cache-dir runpod==2.4.1
+
+WORKDIR /opt/worker
+COPY model_manifest.py stage_model.py stage_worker.py ./
+ENTRYPOINT ["python", "-u", "/opt/worker/stage_worker.py"]

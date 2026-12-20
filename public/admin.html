@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Admin · Morphly</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/admin.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="admin-shell">
+    <aside class="rail">
+      <a href="/admin" class="brand"><span aria-hidden="true">✦</span> Morphly <small>Admin</small></a>
+      <nav id="sections" aria-label="Admin reports">
+        <a href="#overview" data-section="overview" aria-current="page"><i data-icon="overview"></i> Overview</a>
+        <a href="#topups" data-section="topups"><i data-icon="topups"></i> Purchases</a>
+        <a href="#credits" data-section="credits"><i data-icon="credits"></i> Credit ledger</a>
+        <a href="#users" data-section="users"><i data-icon="users"></i> Users</a>
+        <a href="#runpod" data-section="runpod"><i data-icon="runpod"></i> RunPod costs</a>
+        <a href="#referrals" data-section="referrals"><i data-icon="referrals"></i> Referrals</a>
+        <a href="#feedback" data-section="feedback"><i data-icon="feedback"></i> Feedback</a>
+      </nav>
+      <a class="workspace" href="/"><i data-icon="back"></i> Back to workspace</a>
+    </aside>
+    <main id="main">
+      <header class="topbar"><span>Morphly / <strong id="breadcrumb">Overview</strong></span><span id="live-status" class="live" hidden><b></b> Live workspace</span></header>
+      <section class="notice" id="gate" aria-live="polite">
+        <h1 id="gate-title">Opening admin dashboard</h1>
+        <p id="gate-detail" hidden></p>
+        <a class="button primary" id="gate-signin" href="/?next=admin" hidden>Sign in to Morphly</a>
+        <button class="button" id="gate-retry" hidden>Try again</button>
+      </section>
+      <div id="dashboard" hidden>
+        <header class="report-heading">
+          <div><h1 id="report-title">Overview</h1><p id="report-description">Track revenue, credit activity, and growth across Morphly.</p></div>
+          <div class="report-controls">
+            <label for="period" class="sr-only">Reporting period</label>
+            <select id="period"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select>
+            <button class="button" id="refresh"><i data-icon="refresh"></i> Refresh</button>
+          </div>
+        </header>
+        <p class="notice inline" id="report-status" role="status" hidden></p>
+        <p class="notice inline" id="grant-result" role="status" hidden></p>
+        <section id="overview" aria-label="Overview metrics">
+          <div id="metrics" class="metrics"></div>
+          <div class="panels">
+            <section class="panel activity" aria-labelledby="trend-heading">
+              <header class="panel-heading">
+                <div><h2 id="trend-heading">Activity over time</h2><p id="trend-period"></p></div>
+                <label class="sr-only" for="trend-metric">Chart metric</label>
+                <select id="trend-metric"></select>
+              </header>
+              <div id="chart-wrap"><canvas id="chart" role="img"></canvas><p id="chart-empty" class="empty" hidden>No activity in this period.</p></div>
+              <details id="trend-details"><summary>View chart data</summary><div class="table-wrap" id="trend-table"></div></details>
+            </section>
+            <section class="panel brief" aria-labelledby="brief-heading">
+              <header class="panel-heading"><div><h2 id="brief-heading">Credit breakdown</h2><p>Current balances across live wallets</p></div></header>
+              <dl id="wallet-breakdown"></dl>
+              <a href="#credits" class="text-link">Open credit ledger <span aria-hidden="true">↗</span></a>
+            </section>
+          </div>
+        </section>
+        <section id="runpod-panel" class="panel" hidden aria-labelledby="runpod-title">
+          <header class="panel-heading"><div><h2 id="runpod-title">Billed endpoint costs</h2><p id="runpod-note"></p></div>
+            <a class="text-link" href="https://console.runpod.io/user/billing" target="_blank" rel="noopener noreferrer">Open RunPod <span aria-hidden="true">↗</span></a>
+          </header>
+          <div id="runpod-body" class="table-wrap"></div>
+        </section>
+        <section id="records" class="panel" aria-labelledby="records-heading">
+          <header class="panel-heading"><div><h2 id="records-heading"></h2><p id="records-detail"></p></div>
+            <a id="all-purchases" class="text-link" href="#topups">View purchases <span aria-hidden="true">↗</span></a>
+            <select id="users-filter" aria-label="Account filter" hidden><option value="new">New sign-ups</option><option value="all">All accounts</option></select>
+          </header>
+          <div id="records-body" class="table-wrap"></div>
+          <footer id="pagination" hidden><span id="page-label"></span><div><button id="prev-page" class="button">Previous</button><button id="next-page" class="button">Next</button></div></footer>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="credit-grant" aria-labelledby="credit-grant-title">
+    <form id="credit-grant-form">
+      <header><h2 id="credit-grant-title">Grant credits</h2><p id="credit-grant-owner"></p></header>
+      <label for="credit-grant-amount">Credits to add</label>
+      <input id="credit-grant-amount" type="number" required min="1" max="250000" step="1" inputmode="numeric">
+      <label for="credit-grant-reason">Reason</label>
+      <textarea id="credit-grant-reason" required minlength="3" maxlength="300" rows="3"></textarea>
+      <p class="grant-status" id="credit-grant-status" role="status"></p>
+      <footer><button class="button" id="credit-grant-cancel" type="button">Cancel</button><button class="button primary" id="credit-grant-submit">Confirm grant</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>

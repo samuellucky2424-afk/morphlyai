@@ -1,0 +1,64 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build:site",
+  "outputDirectory": "public",
+  "regions": ["dub1"],
+  "redirects": [
+    {
+      "source": "/workspace",
+      "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }],
+      "destination": "https://morphly-ai-demo-lus-projects-b2662b64.vercel.app",
+      "statusCode": 303
+    },
+    {
+      "source": "/:path((?!(?:api/payments/webhook(?:/sandbox)?|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing|robots\\.txt|sitemap\\.xml|marketing\\.(?:css|js)|instrument-serif\\.woff2)$).+)",
+      "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }],
+      "destination": "https://morphly-ai-demo-lus-projects-b2662b64.vercel.app",
+      "statusCode": 303
+    }
+  ],
+  "rewrites": [
+    { "source": "/", "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }], "destination": "/marketing-home.html" },
+    { "source": "/", "missing": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }], "destination": "/workspace.html" },
+    { "source": "/features/:feature(chat|deep-reasoning|web-research|website-builder|templates)", "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }], "destination": "/marketing-:feature.html" },
+    { "source": "/pricing", "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }], "destination": "/marketing-pricing.html" },
+    { "source": "/admin", "destination": "/admin.html" },
+    { "source": "/api/admin/:report(overview|billing|records|grant)", "destination": "/api/gateway?route=admin/:report" },
+    { "source": "/api/referrals/code", "destination": "/api/gateway?route=referrals/code" },
+    { "source": "/api/feedback", "destination": "/api/gateway?route=feedback" },
+    { "source": "/api/health", "destination": "/api/gateway?route=health" },
+    { "source": "/api/session", "destination": "/api/gateway?route=session" },
+    { "source": "/api/model/start", "destination": "/api/gateway?route=model/start" },
+    { "source": "/api/credits/:action", "destination": "/api/gateway?route=credits/:action" },
+    { "source": "/api/payments/webhook", "destination": "/api/gateway?route=payments/webhook" },
+    { "source": "/api/payments/webhook/sandbox", "destination": "/api/gateway?route=payments/webhook/sandbox" },
+    { "source": "/api/auth/:action", "destination": "/api/gateway?route=auth/:action" },
+    { "source": "/api/jobs", "destination": "/api/gateway?route=jobs" },
+    { "source": "/api/jobs/:id", "destination": "/api/gateway?route=jobs/:id" },
+    { "source": "/api/jobs/:id/cancel", "destination": "/api/gateway?route=jobs/:id/cancel" },
+    { "source": "/api/memory", "destination": "/api/gateway?route=memory" }
+  ],
+  "functions": { "api/gateway.js": { "maxDuration": 60 } },
+  "headers": [{
+    "source": "/(.*)",
+    "headers": [
+      { "key": "X-Content-Type-Options", "value": "nosniff" },
+      { "key": "X-Frame-Options", "value": "DENY" },
+      { "key": "Referrer-Policy", "value": "no-referrer" }
+    ]
+  }, {
+    "source": "/:path(|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing)",
+    "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }],
+    "headers": [
+      { "key": "Content-Security-Policy", "value": "default-src 'none'; script-src 'self' https://*.clarity.ms; style-src 'self'; font-src 'self'; img-src 'self' data: https://*.clarity.ms https://c.bing.com; connect-src 'self' https://*.clarity.ms https://c.bing.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" }
+    ]
+  }, {
+    "source": "/(.*)",
+    "missing": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }],
+    "headers": [
+      { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
+      { "key": "Content-Security-Policy", "value": "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-0/6qmw9IlBrbJPvYbNoGsiSZvSm3YCCCszlFELllmzg='; font-src 'self'; img-src 'self' data: https://image.runpod.ai; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'" }
+    ]
+  }]
+}

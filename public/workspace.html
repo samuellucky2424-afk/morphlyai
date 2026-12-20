@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#f9f8f4">
+  <meta name="description" content="Morphly is a credit-based workspace for chat, reasoning, and building.">
+  <title>Morphly</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <button class="drawer-scrim" id="scrim" aria-label="Close navigation" hidden></button>
+    <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+      <a href="/" class="brand" aria-label="Morphly home"><span class="brand-mark" data-icon="mark"></span><span>Morphly</span></a>
+      <button class="icon-button drawer-close" id="close-menu" aria-label="Close navigation" data-icon="close"></button>
+      <button class="new-chat" id="new-chat"><span data-icon="plus"></span>New chat</button>
+      <nav class="mode-nav" id="navigation" aria-label="Modes"></nav>
+      <section class="recents" aria-label="Recent conversations">
+        <h2>Recents</h2>
+        <p id="recents-label">Today</p>
+        <div id="recents"></div>
+      </section>
+      <footer class="sidebar-footer">
+        <button class="wallet-card" data-wallet>
+          <span class="wallet-meta"><span>Wallet</span><span id="wallet-kind">Demo</span></span>
+          <strong id="sidebar-balance">Loading credits…</strong>
+          <span class="wallet-track"><span id="wallet-fill"></span></span>
+        </button>
+        <div class="profile">
+          <button class="profile-button" id="sidebar-account" type="button" aria-label="Open account menu" aria-controls="account-menu" aria-expanded="false">
+            <span class="avatar" id="profile-avatar">M</span>
+            <span class="profile-label"><strong id="profile-name">Demo</strong><small id="profile-caption">Local workspace</small></span>
+          </button>
+          <button class="icon-button theme-button" id="theme" aria-label="Switch to dark theme" data-icon="moon"></button>
+        </div>
+      </footer>
+    </aside>
+    <main class="main" id="main">
+      <header class="topbar">
+        <button class="icon-button menu-toggle" id="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
+        <div class="topbar-actions">
+          <div class="auth-actions" id="guest-actions" hidden>
+            <button type="button" id="login" class="auth-link">Log in</button>
+            <button type="button" id="signup" class="auth-primary">Sign up</button>
+          </div>
+          <button type="button" id="account" class="account-button" aria-label="Open account menu" aria-controls="account-menu" aria-expanded="false" hidden>
+            <span class="avatar" id="account-avatar">M</span>
+          </button>
+        </div>
+      </header>
+      <div class="workspace" id="workspace">
+        <div class="conversation" id="conversation">
+          <div class="mode-heading">
+            <span id="mode-heading">Build</span>
+            <button id="show-preview" class="compact-preview" hidden><span data-icon="build"></span>Preview</button>
+          </div>
+          <section class="home" id="home" aria-labelledby="greeting">
+            <p class="tagline">The workspace for the model you run.</p>
+            <h1 id="greeting">Good morning, Demo</h1>
+          </section>
+          <section class="messages" id="messages" aria-label="Conversation" aria-live="polite"></section>
+          <section class="template-library" id="template-library" hidden>
+            <h1>Templates</h1>
+            <p>Start with a prompt and make it yours.</p>
+            <div id="template-grid" class="template-grid"></div>
+          </section>
+          <div class="composer-wrap" id="composer-wrap">
+            <div class="model-panel" id="model-panel" hidden>
+              <div class="model-feedback" id="model-feedback">
+                <span class="model-spinner" id="model-spinner" aria-hidden="true" hidden></span>
+                <p id="model-activity" role="status"></p>
+              </div>
+              <div class="quality-control" id="quality-control" hidden>
+                <div class="quality-label"><label for="quality-slider">Response quality</label><output id="quality-value" for="quality-slider"></output></div>
+                <input id="quality-slider" type="range" min="0" max="3" step="1" value="1">
+                <div class="quality-ends" aria-hidden="true"><span>Quick</span><span>Max</span></div>
+              </div>
+              <button type="button" id="start-model" class="auth-primary">Start model</button>
+            </div>
+            <form class="composer" id="composer">
+              <div class="edit-status" id="edit-status" hidden>
+                <span role="status" id="edit-status-text">Send this revision as a new turn.</span>
+                <button class="text-button" type="button" id="cancel-edit">Cancel edit</button>
+              </div>
+              <label class="sr-only" for="prompt">Prompt</label>
+              <textarea rows="2" maxlength="6000" id="prompt" placeholder="Ask anything"></textarea>
+              <div class="attachment-chip" id="attachment-chip" hidden>
+                <span data-icon="paperclip"></span><span id="attachment-name"></span>
+                <button type="button" class="icon-button" id="remove-attachment" aria-label="Remove attachment" data-icon="close"></button>
+              </div>
+              <div class="composer-tools">
+                <input id="attachment" type="file" accept=".txt,.md,.csv,.json,.log,text/plain" hidden>
+                <button class="icon-button attach" type="button" id="attach" aria-label="Attach a text file" title="Attach a text file" data-icon="paperclip"></button>
+                <button class="text-button enhance-prompt" type="button" id="enhance-prompt" title="Refine the draft in the composer" disabled><span data-icon="reason"></span><span id="enhance-prompt-label">Enhance prompt</span></button>
+                <span class="composer-cost" id="composer-cost"></span>
+                <button class="send" type="submit" id="send" aria-label="Send prompt" title="Send prompt" data-icon="send" disabled></button>
+                <button class="send" type="button" id="cancel-run" aria-label="Cancel run" title="Cancel run" data-icon="stop" hidden></button>
+              </div>
+            </form>
+            <p id="form-error" class="form-error" role="status" hidden></p>
+          </div>
+          <div class="home-actions" id="home-actions">
+            <div class="mode-pills" id="pills" aria-label="Choose a mode"></div>
+            <div class="suggestions" id="suggestions" aria-label="Suggested prompts"></div>
+          </div>
+        </div>
+        <section class="preview" id="preview" aria-label="Build preview" hidden>
+          <div class="preview-toolbar">
+            <button class="icon-button preview-back" id="close-preview" aria-label="Back to conversation" data-icon="back"></button>
+            <div class="tabs" role="group" aria-label="Build output">
+              <button id="preview-tab" aria-pressed="true">Preview</button>
+              <button id="code-tab" aria-pressed="false">Code</button>
+            </div>
+            <button class="text-button preview-copy" id="copy-code"><span data-icon="copy"></span><span>Copy</span></button>
+          </div>
+          <div class="preview-browser" id="preview-browser">
+            <span class="traffic traffic-red"></span><span class="traffic traffic-amber"></span><span class="traffic traffic-green"></span>
+            <span class="preview-address">preview.local</span>
+          </div>
+          <iframe id="preview-frame" title="Generated website preview" sandbox referrerpolicy="no-referrer"></iframe>
+          <pre id="code-output" class="code-output" tabindex="0" hidden><code id="source-code"></code></pre>
+          <div class="preview-empty" id="preview-empty" hidden>
+            <span class="empty-icon" data-icon="build"></span>
+            <h2>Your preview goes here</h2>
+            <p>Describe a page in Build to see it take shape.</p>
+          </div>
+        </section>
+      </div>
+      <button class="avatar mobile-avatar" data-wallet aria-label="Open wallet">M</button>
+    </main>
+  </div>
+  <dialog id="wallet-dialog" class="dialog wallet-dialog" aria-labelledby="wallet-title">
+    <div class="dialog-heading">
+      <div><h2 id="wallet-title">Credit wallet</h2><p id="wallet-description">Demo credits and recent usage</p></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close wallet" data-icon="close"></button></form>
+    </div>
+    <div class="wallet-totals" id="wallet-totals"></div>
+    <section class="topup-panel" id="topup-panel" aria-labelledby="topup-title" hidden>
+      <h3 id="topup-title">Add credits</h3>
+      <div class="topup-header">
+        <div class="topup-summary" role="status" aria-live="polite" aria-atomic="true">
+          <strong id="topup-price"></strong>
+          <span id="topup-credits"></span>
+        </div>
+        <label class="topup-label" id="topup-entry">
+          Amount <span id="topup-currency"></span>
+          <input type="text" inputmode="decimal" autocomplete="off" id="topup-amount" maxlength="15" aria-describedby="topup-error">
+        </label>
+      </div>
+      <div id="topup-picker">
+        <label class="sr-only" for="topup-slider">Adjust top-up amount</label>
+        <input class="topup-slider" id="topup-slider" type="range" min="0" max="400" step="1" value="0">
+        <div class="topup-presets" id="topup-presets" role="group" aria-label="Suggested top-up amounts"></div>
+      </div>
+      <p class="topup-error" id="topup-error" role="status" hidden></p>
+      <div class="topup-footer">
+        <button type="button" class="auth-primary" id="buy-credits" disabled></button>
+        <p class="wallet-checkout-status" id="wallet-checkout-status" role="status"></p>
+      </div>
+    </section>
+    <h3>Usage ledger</h3>
+    <div class="ledger" id="ledger" aria-live="polite"></div>
+  </dialog>
+  <nav class="account-menu" id="account-menu" popover aria-label="Account actions">
+    <div class="account-menu-header"><span class="avatar" id="menu-avatar">M</span><span><strong id="menu-name">Morphly</strong><small>My workspace</small></span></div>
+    <div class="account-menu-group">
+      <button id="menu-topup" type="button"><span data-icon="plus"></span>Add credits</button>
+      <button id="menu-updates" type="button"><span data-icon="mark"></span>Updates</button>
+      <button id="menu-admin" type="button" hidden><span data-icon="build"></span>Admin dashboard</button>
+    </div>
+    <div class="account-menu-group">
+      <button id="menu-pet" type="button" aria-pressed="false"><span data-icon="pet"></span><span id="menu-pet-label">Show pet</span></button>
+      <button id="menu-invite" type="button"><span data-icon="send"></span>Invite a friend</button>
+      <button id="open-memory" type="button" hidden><span data-icon="reason"></span>Personalization</button>
+      <button id="menu-profile" type="button"><span data-icon="profile"></span>Profile</button>
+      <button id="menu-settings" type="button"><span data-icon="settings"></span>Settings</button>
+    </div>
+    <div class="account-menu-group">
+      <button id="menu-help" type="button"><span data-icon="help"></span>Help</button>
+      <button id="menu-feedback" type="button" hidden><span data-icon="chat"></span>Send feedback</button>
+      <button id="logout" type="button"><span data-icon="logout"></span>Log out</button>
+    </div>
+  </nav>
+  <div class="workspace-pet" id="workspace-pet" role="img" aria-label="Morphly’s workspace pet" hidden><span></span><span></span></div>
+  <dialog id="auth-dialog" class="dialog auth-dialog" aria-labelledby="auth-title">
+    <div class="dialog-heading">
+      <div>
+        <h2 id="auth-title">Log in</h2>
+        <p id="auth-detail">Open your Morphly workspace.</p>
+      </div>
+      <form method="dialog"><button class="icon-button" aria-label="Close account form" data-icon="close"></button></form>
+    </div>
+    <form class="auth-form" id="auth-form">
+      <label for="auth-email">Email</label>
+      <input type="email" id="auth-email" name="email" autocomplete="username" maxlength="254" required>
+      <label for="auth-password">Password</label>
+      <div class="password-field">
+        <input type="password" id="auth-password" name="password" autocomplete="current-password" maxlength="128" required>
+        <button type="button" id="toggle-password" class="auth-link" aria-pressed="false">Show</button>
+      </div>
+      <p id="password-hint" class="auth-hint" hidden>Use at least 12 characters.</p>
+      <p id="auth-error" class="auth-error" role="alert" hidden></p>
+      <button type="submit" id="auth-submit" class="auth-primary">Log in</button>
+    </form>
+    <p class="auth-alternate"><span id="auth-switch-label">New to Morphly?</span> <button type="button" id="auth-switch" class="auth-link">Sign up</button></p>
+  </dialog>
+  <dialog id="account-dialog" class="dialog auth-dialog" aria-labelledby="account-title">
+    <div class="dialog-heading">
+      <div><h2 id="account-title">Profile</h2><p id="account-email"></p></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close profile" data-icon="close"></button></form>
+    </div>
+    <form class="auth-form" id="profile-form">
+      <label for="profile-display-name">Display name</label>
+      <input type="text" id="profile-display-name" maxlength="48" required>
+      <button type="submit" class="auth-primary">Save name</button>
+    </form>
+  </dialog>
+  <dialog id="memory-dialog" class="dialog auth-dialog" aria-labelledby="memory-title">
+    <div class="dialog-heading">
+      <div><h2 id="memory-title">Personalization</h2><p>Save preferences or project details Morphly can use in later chats.</p></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close personalization" data-icon="close"></button></form>
+    </div>
+    <form class="auth-form" id="memory-form">
+      <label for="memory-input">New memory</label>
+      <input type="text" id="memory-input" placeholder="I prefer short answers" maxlength="500" required>
+      <button type="submit" class="auth-primary" id="save-memory">Save memory</button>
+    </form>
+    <p id="memory-error" class="auth-error" role="status" hidden></p>
+    <div class="memory-list" id="memory-list"></div>
+  </dialog>
+  <dialog id="settings-dialog" class="dialog auth-dialog" aria-labelledby="settings-title">
+    <div class="dialog-heading">
+      <div><h2 id="settings-title">Settings</h2></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close settings" data-icon="close"></button></form>
+    </div>
+    <div class="settings-list">
+      <label for="settings-theme">Appearance</label><select id="settings-theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+      <label for="settings-quality" id="settings-quality-label" hidden>Response quality</label><select id="settings-quality" hidden></select>
+    </div>
+  </dialog>
+  <dialog id="invite-dialog" class="dialog auth-dialog" aria-labelledby="invite-title">
+    <div class="dialog-heading">
+      <div><h2 id="invite-title">Invite a friend</h2><p>Share your link so Morphly can attribute new sign-ups to your invitation.</p></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close invite" data-icon="close"></button></form>
+    </div>
+    <div class="auth-form"><label for="invite-url">Workspace link</label><input type="url" id="invite-url" readonly>
+      <button type="button" class="auth-primary" id="copy-invite">Copy link</button><p id="invite-status" class="auth-hint" role="status"></p></div>
+  </dialog>
+  <dialog id="feedback-dialog" class="dialog auth-dialog" aria-labelledby="feedback-title">
+    <div class="dialog-heading">
+      <div><h2 id="feedback-title">Send feedback</h2><p>Your message goes to the Morphly team.</p></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close feedback" data-icon="close"></button></form>
+    </div>
+    <form class="auth-form" id="feedback-form">
+      <label for="feedback-category">Category</label>
+      <select id="feedback-category"><option value="bug">Bug report</option><option value="idea">Feature idea</option><option value="billing">Billing</option><option value="other">Other</option></select>
+      <label for="feedback-message">Message</label>
+      <textarea id="feedback-message" rows="5" minlength="5" maxlength="2000" required></textarea>
+      <button type="submit" class="auth-primary" id="feedback-submit">Send feedback</button>
+      <p id="feedback-status" class="auth-error" role="status"></p>
+    </form>
+  </dialog>
+  <dialog id="updates-dialog" class="dialog" aria-labelledby="updates-title">
+    <div class="dialog-heading">
+      <div><h2 id="updates-title">Updates</h2></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close updates" data-icon="close"></button></form>
+    </div>
+    <div class="update-list">
+      <article><h3>Response quality</h3><p>Choose Quick, Balanced, High, or Max. Morphly selects the hosted model for you.</p></article>
+      <article><h3>Custom credit top-ups</h3><p>Enter an amount or move the slider to see the credit total before checkout.</p></article>
+      <article><h3>Hosted text tools</h3><p>Chat, Deep Reasoning, Build, and Web Research use hosted models.</p></article>
+    </div>
+  </dialog>
+  <dialog id="help-dialog" class="dialog" aria-labelledby="help-title">
+    <div class="dialog-heading">
+      <div><h2 id="help-title">Help</h2></div>
+      <form method="dialog"><button class="icon-button" aria-label="Close help" data-icon="close"></button></form>
+    </div>
+    <div class="help-list">
+      <details><summary>How do I choose a response quality?</summary><p>Use Quick for short tasks. Move toward Max when you need a more detailed answer.</p></details>
+      <details><summary>How are credits charged?</summary><p>Morphly temporarily reserves credits and settles the actual metered cost after the response. The wallet shows recent activity.</p></details>
+    </div>
+    <button type="button" id="help-wallet" class="auth-primary">Open wallet</button>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

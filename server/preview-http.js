@@ -1,0 +1,140 @@
+import { modes } from '../public/modes.js';
+
+export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export class PreviewError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function send(data, status = 200, extra = {}) {
+  return Response.json(data, {
+    status,
+    headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', ...extra },
+  });
+}
+
+export async function requestBytes(request, limit) {
+  if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+    throw new PreviewError(415, 'Expected a JSON request.');
+  }
+  if (!request.body || Number(request.headers.get('content-length')) > limit) {
+    throw new PreviewError(413, 'Request body is too large or missing.');
+  }
+  const reader = request.body.getReader();
+  let size = 0;
+  const chunks = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw new PreviewError(413, 'Request body is too large.');
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, size);
+  } catch (error) {
+    if (error instanceof PreviewError) throw error;
+    throw new PreviewError(400, 'Invalid JSON.');
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export async function requestJson(request, limit = 61440) {
+  const body = await requestBytes(request, limit);
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+  } catch {
+    throw new PreviewError(400, 'Invalid JSON.');
+  }
+}
+
+export function validateRun(body) {
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.replaceAll('\0', '').trim() : '';
+  if (!body || typeof body.mode !== 'string' || !Object.hasOwn(modes, body.mode) || !modes[body.mode].model ||
+      typeof body.requestId !== 'string' || !uuid.test(body.requestId) ||
+      typeof body.threadId !== 'string' || !uuid.test(body.threadId) ||
+      !prompt || body.prompt.length > 6000 ||
+      (body.quality !== undefined && (typeof body.quality !== 'string' || body.quality.length > 20))) {
+    throw new PreviewError(400, 'Choose a mode and enter a prompt of up to 6,000 characters.');
+  }
+  const attachment = body.attachment;
+  if (attachment != null && (typeof attachment.name !== 'string' || !attachment.name ||
+      attachment.name.length > 120 || /[\x00-\x1f]/.test(attachment.name) ||
+      typeof attachment.text !== 'string' || Buffer.byteLength(attachment.text) > 20000)) {
+    throw new PreviewError(400, 'Attach one text file of up to 20 KB.');
+  }
+  return {
+    requestId: body.requestId, threadId: body.threadId, mode: body.mode, prompt,
+    attachment: attachment ? { name: attachment.name, text: attachment.text } : null,
+    ...(body.quality !== undefined ? { quality: body.quality } : {}),
+  };
+}
+
+function trustedOrigins(env) {
+  const origins = [
+    env.MORPHLY_ORIGIN,
+    env.MORPHLY_CUSTOM_ORIGIN,
+    ...[env.VERCEL_URL, env.VERCEL_BRANCH_URL].filter(Boolean).map(host => 'https://' + host),
+  ];
+  return new Set(origins.filter(value => typeof value === 'string' && value.startsWith('https://')));
+}
+
+export function createPreviewHandler({ demoProvider, cloud, env = process.env }) {
+  const origins = trustedOrigins(env);
+  return async function preview(request) {
+    try {
+      const url = new URL(request.url);
+      const route = url.pathname === '/api/gateway' ? url.searchParams.get('route') : url.pathname.slice(5);
+      if (['payments/webhook', 'payments/webhook/sandbox'].includes(route) &&
+          (origins.has(url.origin) || url.origin === env.BACHS_WEBHOOK_ORIGIN)) {
+        if (request.method !== 'POST') throw new PreviewError(405, 'Expected a webhook POST.');
+        if (!cloud) throw new PreviewError(503, 'Payments are unavailable.');
+        return await cloud.webhook(request, route === 'payments/webhook/sandbox');
+      }
+      if (!origins.has(url.origin) || ['cross-site','same-site'].includes(request.headers.get('sec-fetch-site')) ||
+          (request.method !== 'GET' && request.headers.get('origin') !== url.origin)) {
+        throw new PreviewError(403, 'Request origin rejected.');
+      }
+      if (!url.pathname.startsWith('/api/') || !route) throw new PreviewError(404, 'Endpoint unavailable.');
+      if (route === 'health' && request.method === 'GET') {
+        if (url.searchParams.get('check') !== 'supabase') return send({ status: 'ok' });
+        if (!cloud) return send({ status: 'unconfigured' }, 503);
+        const dependencies = await cloud.readiness();
+        const ready = dependencies.database === 'ready' && dependencies.auth === 'ready';
+        return send({ status: ready ? 'ready' : 'unavailable', ...dependencies }, ready ? 200 : 503);
+      }
+      const cloudResult = cloud ? await cloud.handle(request, route, url) : null;
+      if (cloudResult) return cloudResult;
+      if (request.headers.get('x-morphly-workspace') && request.headers.get('x-morphly-workspace') !== 'guest') {
+        throw new PreviewError(401, 'Your session changed. Reload Morphly.');
+      }
+      if (route === 'session' && request.method === 'GET') {
+        if (env.MORPHLY_LIVE === '1') return send({ account: null, authAvailable: Boolean(cloud), live: true });
+        return send({ account: null, authAvailable: Boolean(cloud), browserWallet: true, provider: 'demo' });
+      }
+      if (route === 'jobs' && request.method === 'POST') {
+        if (env.MORPHLY_LIVE === '1') throw new PreviewError(401, 'Log in to use Morphly.');
+        const run = validateRun(await requestJson(request));
+        const output = await demoProvider.run(run, request.signal);
+        return send({
+          browserWallet: true,
+          job: {
+            id: run.requestId, mode: run.mode, status: 'complete', provider: 'demo',
+            reserved: modes[run.mode].reserve, charged: modes[run.mode].charge, output,
+          },
+        }, 202);
+      }
+      throw new PreviewError(404, 'Endpoint unavailable.');
+    } catch (error) {
+      const status = error instanceof PreviewError ? error.status : 500;
+      return send({ error: status === 500 ? 'Morphly couldn’t finish the request.' : error.message }, status);
+    }
+  };
+}

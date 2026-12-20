@@ -1,0 +1,6 @@
+.env*
+.data/
+.vercel/
+node_modules/
+supabase/
+server/*.test.js

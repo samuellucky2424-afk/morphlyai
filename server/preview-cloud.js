@@ -1,0 +1,781 @@
+import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import postgres from 'postgres';
+import { modes } from '../public/modes.js';
+import { buildMessages, createInference, finalAnswer, generatedImage, generatedPage, retiredImageEndpoint, streamedAnswer } from './inference.js';
+import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
+import { demoChatAdvice } from './providers.js';
+import { createPayments, sandboxBachsEnv } from './payments.js';
+import { requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
+import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
+
+const initialCredits = 8000;
+const idleMinutes = 15;
+const cookieName = '__Host-morphly-preview';
+const tokenPattern = /^[a-f0-9]{64}$/;
+const terminal = new Set(['complete', 'failed', 'cancelled', 'unknown']);
+const toHash = value => createHash('sha256').update(value).digest('hex');
+const sessionCookie = (token, seconds) => cookieName + '=' + token + '; Max-Age=' + seconds + '; Path=/; Secure; HttpOnly; SameSite=Strict';
+
+function databaseIssue(status) {
+  if (status.status === 'fulfilled') return 'schema_verification';
+  const error = status.reason;
+  const code = error?.code || error?.cause?.code;
+  if (['28P01', '28000'].includes(code) || /password authentication failed|tenant or user not found/i.test(error?.message || '')) {
+    return 'pooler_credentials';
+  }
+  if (['42501', '42P01', '3F000', '42883'].includes(code)) return 'database_permissions_or_schema';
+  if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ETIMEDOUT', 'CONNECT_TIMEOUT', 'ENETUNREACH'].includes(code)) return 'pooler_connection';
+  if (/CERT|TLS|SSL/.test(code || '')) return 'pooler_tls';
+  if (code === 'ERR_INVALID_URL') return 'pooler_url';
+  return 'database_check_failed';
+}
+
+function sessionToken(request) {
+  return request.headers.get('cookie')?.split(/;\s*/).find(item => item.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+}
+
+function publicJob(row) {
+  return {
+    id: row.id, mode: row.mode, purpose: row.purpose, provider: row.provider,
+    reserved: Number(row.reserved), charged: Number(row.charged),
+    status: row.status === 'unknown' ? (row.provider === 'experiential' ? 'pending' : 'review')
+      : terminal.has(row.status) ? row.status : 'pending',
+    output: row.result,
+    ...(row.status === 'submitted' && row.dispatch_input?.fastChat
+      ? { streaming: true, partial: row.dispatch_input.partial || '' } : {}),
+  };
+}
+
+function failureText(row) {
+  if (typeof row.result?.error === 'string') return row.result.error;
+  if (row.status === 'unknown') return 'The provider has yet to confirm the outcome. The credit hold is under review.';
+  if (row.status === 'cancelled') return 'Run cancelled. Your reserved credits were returned.';
+  return 'The run ended early. Your reserved credits were returned.';
+}
+
+export function createPreviewCloud({ demoProvider, env = process.env, makePool = postgres, transport = fetch }) {
+  const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_DATABASE_URL } = env;
+  if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !SUPABASE_DATABASE_URL) return null;
+  const authURL = new URL(SUPABASE_URL);
+  if (authURL.protocol !== 'https:' || !authURL.hostname.endsWith('.supabase.co') ||
+      authURL.username || authURL.password || authURL.pathname !== '/' || authURL.search || authURL.hash) {
+    throw new Error('Invalid Supabase preview configuration.');
+  }
+  const tester = env.MORPHLY_TESTER_USER_ID;
+  const live = env.MORPHLY_LIVE === '1';
+  const environment = live ? 'live' : 'sandbox';
+  const hosted = live && env.MORPHLY_TEXT_PROVIDER === 'experiential';
+  let experiential = hosted && env.EXPLABS_API_KEY ? createExperiential({ key: env.EXPLABS_API_KEY, transport }) : null;
+  const activationCost = Number(env.MORPHLY_ACTIVATION_CREDITS);
+  const liveGrant = Number(env.MORPHLY_LIVE_TEST_CREDITS || 0);
+  if (live && (!Number.isSafeInteger(activationCost) || activationCost <= 0 || activationCost > 10000 ||
+      !Number.isSafeInteger(liveGrant) || liveGrant < 0 || liveGrant > 10000)) {
+    throw new Error('Invalid live credit configuration.');
+  }
+  const paidLimit = env.MORPHLY_RUNPOD_TEST_LIMIT === 'unlimited'
+    ? null
+    : Math.max(1, Math.min(8, Number.parseInt(env.MORPHLY_RUNPOD_TEST_LIMIT || '', 10) || 3));
+  const runpodKey = live && env.MORPHLY_TEXT_PROVIDER === 'runpod'
+    ? env.RUNPOD_LIVE_API_KEY || env.RUNPOD_API_KEY : env.RUNPOD_API_KEY;
+  const inference = (live || env.MORPHLY_RUNPOD_PREVIEW === '1') && uuid.test(tester || '') &&
+    runpodKey && env.RUNPOD_ENDPOINT_ID
+    ? createInference({
+        key: runpodKey, endpoint: env.RUNPOD_ENDPOINT_ID,
+        model: env.RUNPOD_MODEL, searchKey: env.BRAVE_SEARCH_API_KEY,
+        transport,
+      })
+    : null;
+  const publicCA = env.SUPABASE_DB_CA?.trim();
+  const ssl = { rejectUnauthorized: true };
+  if (publicCA) {
+    if (!new X509Certificate(publicCA).ca) throw new Error('The database certificate must be a root CA.');
+    ssl.ca = publicCA;
+  }
+  const pool = makePool(SUPABASE_DATABASE_URL, {
+    prepare: false, max: 2, connect_timeout: 5, idle_timeout: 15, ssl,
+  });
+
+  function database(work) {
+    return pool.begin(async sql => {
+      await sql`set local role service_role`;
+      await sql`set local statement_timeout = '5000ms'`;
+      return work(sql);
+    });
+  }
+  const payments = createPayments({ env, environment, database, transport });
+  const sandboxPayments = live
+    ? createPayments({ env: sandboxBachsEnv(env), environment: 'sandbox', database, transport })
+    : payments;
+  const hasModelAccess = owner => Boolean((hosted ? experiential : inference) && (owner === tester ||
+    (live && payments.enabled && env.MORPHLY_LIVE_USERS === '1')));
+
+  async function ensureWallet(sql, owner) {
+    const credits = live ? (owner === tester ? liveGrant : 0) : initialCredits;
+    const [created] = await sql`
+      insert into morphly_workspace.wallets(owner_id, environment, available) values (${owner}, ${environment}, ${credits})
+      on conflict do nothing returning owner_id
+    `;
+    if (created && credits) await sql`
+      insert into morphly_workspace.ledger (owner_id, environment, kind, credits, available_delta)
+      values (${owner}, ${environment}, 'grant', ${credits}, ${credits})
+    `;
+  }
+
+  async function walletSnapshot(owner) {
+    return database(async sql => {
+      const [balance] = await sql`
+        select available,
+          (select coalesce(sum(reserved),0) from morphly_workspace.runs
+            where owner_id = ${owner} and environment = ${environment} and status in ('reserved','dispatching','submitted','unknown')) as reserved,
+          (select coalesce(sum(credits),0) from morphly_workspace.ledger
+            where owner_id = ${owner} and environment = ${environment} and kind = 'charge') as spent
+        from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment}
+      `;
+      const ledger = await sql`
+        select ledger.id, case kind when 'release' then 'refund' else kind end as kind,
+          credits, available_delta as delta, ledger.created_at as "createdAt", runs.mode, runs.purpose
+        from morphly_workspace.ledger ledger left join morphly_workspace.runs runs on ledger.run_id = runs.id
+        where ledger.owner_id = ${owner} and ledger.environment = ${environment} order by ledger.id desc limit 50
+      `;
+      return {
+        available: Number(balance.available), reserved: Number(balance.reserved), spent: Number(balance.spent),
+        ledger: ledger.map(item => ({ ...item, credits: Number(item.credits), delta: Number(item.delta) })),
+      };
+    });
+  }
+
+  async function readHistory(owner) {
+    const history = await database(sql => sql`
+      select h.thread_id, h.prompt, h.attachment_name, c.title, r.id, r.mode, r.provider, r.status, r.result
+      from morphly_workspace.run_history h join morphly_workspace.conversations c
+        on c.owner_id = h.owner_id and c.id = h.thread_id
+      join morphly_workspace.runs r on r.id = h.run_id
+      where h.owner_id = ${owner} and (
+        h.environment = ${environment} or (${live} and h.environment = 'sandbox' and r.provider = 'runpod' and r.status = 'complete')
+      )
+      order by h.created_at desc, r.id desc limit 150
+    `);
+    const threads = {};
+    let pendingRun = null;
+    for (const row of history.reverse()) {
+      const thread = threads[row.thread_id] ||= { id: row.thread_id, mode: row.mode, title: row.title, turns: [] };
+      thread.turns.push({ role: 'user', prompt: row.prompt, attachmentName: row.attachment_name,
+        text: row.prompt + (row.attachment_name ? '\n' + row.attachment_name : '') });
+      if (terminal.has(row.status) && !(row.provider === 'experiential' && row.status === 'unknown')) {
+        thread.turns.push({
+          ...(row.status === 'complete' ? row.result : { text: failureText(row) }),
+          role: 'assistant', prompt: row.prompt, provider: row.status === 'complete' ? row.provider : null,
+        });
+      } else {
+        pendingRun = { jobId: row.id, threadId: row.thread_id, request: { prompt: row.prompt, mode: row.mode } };
+      }
+    }
+    return { threads, pendingRun };
+  }
+
+  async function accountFor(request) {
+    const token = sessionToken(request);
+    if (!tokenPattern.test(token || '')) return null;
+    const [account] = await database(sql => sql`
+      select owner_id as id, email from morphly_workspace.preview_sessions
+      where token_hash = ${toHash(token)} and expires_at > now()
+    `);
+    return account || null;
+  }
+
+  async function authentication(request, route, origin) {
+    const previous = sessionToken(request);
+    if (route === 'auth/logout') {
+      if (tokenPattern.test(previous || '')) await database(sql => sql`
+        delete from morphly_workspace.preview_sessions where token_hash = ${toHash(previous)}
+      `);
+      return send({ account: null }, 200, { 'Set-Cookie': sessionCookie('', 0) });
+    }
+    const signup = route === 'auth/signup';
+    const body = await requestJson(request, 4096);
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = body?.password;
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+        typeof password !== 'string' || password.length < (signup ? 12 : 1) || password.length > 128) {
+      throw new PreviewError(400, signup ? 'Use a valid email and a password of 12 to 128 characters.' : 'Enter your email and password.');
+    }
+    const address = request.headers.get('x-vercel-forwarded-for')?.slice(0, 128) || 'unavailable';
+    const identityBucket = toHash('email:' + email);
+    const addressBucket = toHash('ip:' + address);
+    const allowed = await database(async sql => {
+      const [limit] = await sql`
+        with hits as (
+          insert into morphly_workspace.preview_auth_limits as limits(bucket, attempts, expires_at)
+          select bucket, 1, now() + interval '5 minutes' from unnest(${[addressBucket, identityBucket]}::text[]) bucket order by bucket
+          on conflict (bucket) do update set
+            attempts = case when limits.expires_at > now() then least(limits.attempts + 1, 100) else 1 end,
+            expires_at = case when limits.expires_at > now() then limits.expires_at else excluded.expires_at end
+          returning attempts
+        )
+        select max(attempts) <= 12 as allowed from hits
+      `;
+      return limit.allowed;
+    });
+    if (!allowed) throw new PreviewError(429, 'Too many sign-in attempts. Try again in a few minutes.');
+    const url = new URL(signup ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', authURL);
+    if (signup) url.searchParams.set('redirect_to', origin);
+    const response = await transport(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SUPABASE_PUBLISHABLE_KEY },
+      body: JSON.stringify({ email, password }), redirect: 'error', signal: AbortSignal.timeout(6500),
+    });
+    if (response.status === 429) throw new PreviewError(429, 'Too many authentication attempts. Try again later.');
+    if (response.status >= 500) throw new PreviewError(503, 'Sign-in is temporarily unavailable.');
+    if (signup) {
+      if (!response.ok) throw new PreviewError(400, 'Could not create the account. Check the email and password.');
+      if (live && uuid.test(body.referral || '')) {
+        const signupResult = await response.json().catch(() => null);
+        const newUser = signupResult?.user ?? signupResult;
+        if (uuid.test(newUser?.id || '') && Array.isArray(newUser.identities) && newUser.identities.length) {
+          await database(sql => recordReferral(sql, body.referral, newUser.id, email)).catch(() => {
+            console.error('Morphly referral attribution could not be recorded.');
+          });
+        }
+      }
+      return send({ verifyEmail: true }, 202);
+    }
+    if (!response.ok) throw new PreviewError(401, 'Email or password is incorrect.');
+    const { user } = await response.json();
+    if (!uuid.test(user?.id || '') || !user.email_confirmed_at) throw new PreviewError(401, 'Confirm your email first.');
+    const token = randomBytes(32).toString('hex');
+    await database(async sql => {
+      await ensureWallet(sql, user.id);
+      if (tokenPattern.test(previous || '')) await sql`
+        delete from morphly_workspace.preview_sessions where token_hash = ${toHash(previous)}
+      `;
+      await sql`
+        insert into morphly_workspace.preview_sessions (token_hash, owner_id, email, expires_at)
+        values (${toHash(token)}, ${user.id}, ${user.email}, now() + interval '1 hour')
+      `;
+    });
+    return send({ account: { id: user.id, email: user.email } }, 200, { 'Set-Cookie': sessionCookie(token, 3600) });
+  }
+
+  async function memory(request, owner) {
+    if (request.method === 'POST') {
+      const body = await requestJson(request, 4096);
+      if (typeof body?.remove === 'string' && uuid.test(body.remove)) {
+        await database(sql => sql`delete from morphly_workspace.memories where owner_id = ${owner} and id = ${body.remove}`);
+      } else {
+        const content = typeof body?.content === 'string' ? body.content.replaceAll('\0', '').trim() : '';
+        if (!content || content.length > 500) throw new PreviewError(400, 'Use 1 to 500 characters for a memory.');
+        await database(async sql => {
+          await sql`select 1 from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment} for update`;
+          const [count] = await sql`select count(*)::int as count from morphly_workspace.memories where owner_id = ${owner}`;
+          if (count.count >= 20) throw new PreviewError(409, 'Remove a memory before adding another.');
+          await sql`insert into morphly_workspace.memories(owner_id, content) values(${owner}, ${content}) on conflict do nothing`;
+        });
+      }
+    } else if (request.method !== 'GET') {
+      throw new PreviewError(405, 'Method unavailable.');
+    }
+    const memories = await database(sql => sql`
+      select id, content from morphly_workspace.memories where owner_id = ${owner} order by created_at desc limit 20
+    `);
+    return send({ memories });
+  }
+
+  async function getRun(owner, id) {
+    const [row] = await database(sql => sql`
+      select * from morphly_workspace.runs where owner_id = ${owner} and environment = ${environment} and id = ${id}
+    `);
+    if (!row) throw new PreviewError(404, 'Run unavailable.');
+    return row;
+  }
+
+  function settle(id, status, credits = 0, result = null, activityAt = null) {
+    return database(async sql => {
+      const [settled] = await sql`
+        select morphly_workspace.settle_run(${id}, ${status}, ${credits}, ${result ? sql.json(result) : null}) as applied
+      `;
+      if (settled.applied && activityAt) {
+        await sql`update morphly_workspace.runs set activity_at = ${activityAt} where id = ${id}`;
+      }
+    });
+  }
+
+  async function activeUntil(sql, owner) {
+    const [row] = await sql`
+      select activity_at from morphly_workspace.runs
+      where owner_id = ${owner} and environment = 'live' and endpoint_id = ${inference.endpoint}
+        and activity_at is not null
+      order by activity_at desc limit 1
+    `;
+    if (!row) return null;
+    const expiry = new Date(row.activity_at).getTime() + idleMinutes * 60000;
+    return expiry > Date.now() ? new Date(expiry).toISOString() : null;
+  }
+
+  async function modelSnapshot(owner) {
+    const available = hasModelAccess(owner);
+    if (hosted) return {
+      available, hosted: true, research: available, images: false, state: available ? 'ready' : 'unavailable',
+      ...(available ? { defaultQuality, qualities: qualityTiers.map(tier => ({
+        id: tier.id, label: tier.label,
+        reserves: Object.fromEntries(['chat', 'reason', 'research', 'build'].map(mode => [mode, reserveFor(tier, mode)])),
+      })) } : {}),
+    };
+    const base = {
+      available, cost: activationCost, idleMinutes,
+      research: available && inference.canSearch, images: false,
+    };
+    if (!available) return { ...base, state: 'unavailable' };
+    return database(async sql => {
+      const [activation] = await sql`
+        select * from morphly_workspace.runs
+        where owner_id = ${owner} and environment = 'live' and purpose = 'activation'
+          and endpoint_id = ${inference.endpoint}
+        order by created_at desc limit 1
+      `;
+      if (activation && (activation.status === 'unknown' || !terminal.has(activation.status))) {
+        return { ...base, state: activation.status === 'unknown' ? 'review' : 'starting', job: publicJob(activation) };
+      }
+      const expiry = await activeUntil(sql, owner);
+      const failure = activation?.status === 'failed' ? failureText(activation) : null;
+      return { ...base, state: expiry ? 'ready' : 'asleep', activeUntil: expiry, failure: expiry ? null : failure };
+    });
+  }
+
+  async function reserve(owner, run, paid) {
+    const requestHash = toHash(JSON.stringify(run));
+    const activation = run.purpose === 'activation';
+    const credits = hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
+      : activation ? activationCost : modes[run.mode].reserve;
+    const provider = hosted ? 'experiential' : paid ? 'runpod' : 'demo';
+    const endpoint = hosted ? run.model : paid ? inference.endpoint : null;
+    return database(async sql => {
+      await sql`select 1 from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment} for update`;
+      const [prior] = await sql`
+        select id, request_hash from morphly_workspace.runs
+        where owner_id = ${owner} and environment = ${environment} and request_id = ${run.requestId}
+      `;
+      if (prior) {
+        if (prior.request_hash !== requestHash) throw new PreviewError(409, 'This request ID already has another prompt.');
+        return { id: prior.id, created: false };
+      }
+      const [counts] = await sql`
+        select count(*) filter (where status in ('reserved','dispatching','submitted','unknown'))::int as open,
+          count(*) filter (where provider = 'runpod')::int as gpu
+        from morphly_workspace.runs where owner_id = ${owner} and environment = ${environment}
+      `;
+      if (activation && counts.open) {
+        const [pending] = await sql`
+          select id from morphly_workspace.runs where owner_id = ${owner} and environment = 'live'
+            and purpose = 'activation' and endpoint_id = ${endpoint}
+            and status in ('reserved','dispatching','submitted','unknown') limit 1
+        `;
+        if (pending) return { id: pending.id, created: false };
+      }
+      if (counts.open) throw new PreviewError(409, 'Finish the existing run before starting another.');
+      if (hosted) {
+        const [recent] = await sql`
+          select count(*)::int as attempts from morphly_workspace.runs
+          where owner_id = ${owner} and environment = 'live' and provider = 'experiential'
+            and created_at > now() - interval '1 minute'
+        `;
+        if (recent.attempts >= 10) throw new PreviewError(429, 'Too many model requests. Try again in a minute.');
+      } else if (live) {
+        const awake = await activeUntil(sql, owner);
+        if (activation && awake) return { id: null, created: false };
+        if (!activation && !awake) throw new PreviewError(409, 'Start the model before sending a message.');
+      } else if (paid && paidLimit !== null && counts.gpu >= paidLimit) {
+        throw new PreviewError(429, 'The Runpod preview test limit has been reached.');
+      }
+      const [wallet] = await sql`select available from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment}`;
+      if (!wallet || Number(wallet.available) < credits) throw new PreviewError(402, 'There are not enough credits.');
+      if (!activation) {
+        await sql`
+          insert into morphly_workspace.conversations(owner_id, id, mode, title)
+          values(${owner}, ${run.threadId}, ${run.mode}, ${run.prompt.slice(0, 130)}) on conflict do nothing
+        `;
+        const [thread] = await sql`select mode from morphly_workspace.conversations where owner_id = ${owner} and id = ${run.threadId}`;
+        if (thread.mode !== run.mode) throw new PreviewError(409, 'This conversation uses another mode.');
+      }
+      const [{ id }] = await sql`
+        select morphly_workspace.reserve_run(
+          ${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, ${provider},
+          ${endpoint}, ${hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
+        ) as id
+      `;
+      if (activation) await sql`update morphly_workspace.runs set purpose = 'activation' where id = ${id}`;
+      else await sql`
+        insert into morphly_workspace.run_history(owner_id, thread_id, run_id, environment, prompt, attachment_name)
+        values(${owner}, ${run.threadId}, ${id}, ${environment}, ${run.prompt}, ${run.attachment?.name ?? null})
+      `;
+      return { id, created: true };
+    });
+  }
+
+  async function dispatch(owner, id, run) {
+    let prepared = { sources: [] };
+    try {
+      if (run.purpose !== 'activation') prepared = await database(async sql => {
+        const saved = await sql`
+          select content from morphly_workspace.memories where owner_id = ${owner} order by created_at desc limit 6
+        `;
+        // Keep completed live turns and skip copies of the old Chat demo template.
+        const history = await sql`
+          select h.prompt, r.result->>'text' as answer,
+            case when ${run.mode} = 'build' then r.result->'artifact' end as artifact
+          from morphly_workspace.run_history h join morphly_workspace.runs r on r.id = h.run_id
+          where h.owner_id = ${owner} and h.thread_id = ${run.threadId}
+            and (h.environment = ${environment} or (${live} and h.environment = 'sandbox'))
+            and r.status = 'complete' and r.provider in ('runpod', 'experiential')
+            and strpos(r.result->>'text', ${demoChatAdvice}) = 0
+          order by h.created_at desc, r.id desc limit 4
+        `;
+        return {
+          memory: saved.map(row => row.content),
+          currentPage: history.find(row => row.artifact)?.artifact,
+          history: history.reverse().flatMap(row => [
+            { role: 'user', content: row.prompt.slice(0, 1300) },
+            { role: 'assistant', content: row.answer.slice(0, 1300) },
+          ]),
+        };
+      });
+      prepared.sources = !hosted && run.mode === 'research' ? await inference.search(run.prompt) : [];
+      if (!hosted && run.mode === 'research' && !prepared.sources?.length) {
+        await settle(id, 'failed', 0, { error: 'Web Research found no usable sources. Your reserved credits were returned.' });
+        return;
+      }
+    } catch {
+      await settle(id, 'failed');
+      return;
+    }
+    const fastChat = live && !hosted && run.mode === 'chat' && run.purpose !== 'activation';
+    const [claimed] = await database(sql => sql`
+      update morphly_workspace.runs set status = 'dispatching',
+        dispatch_input = ${sql.json({ sources: prepared.sources, sentAt: Date.now(), fastChat })}
+      where id = ${id} and status = 'reserved' returning id
+    `);
+    if (!claimed) return;
+    if (hosted) {
+      await dispatchExperiential(owner, id, run, prepared);
+      return;
+    }
+    try {
+      const providerJob = await (run.purpose === 'activation' ? inference.activate()
+        : inference.submit({ ...run, ...prepared, stream: fastChat }));
+      await database(sql => sql`
+        update morphly_workspace.runs set status = 'submitted', provider_job_id = ${providerJob}
+        where id = ${id} and status in ('dispatching','unknown')
+      `);
+    } catch (error) {
+      if (error.rejection) {
+        const message = error.rejection === 'provider-billing'
+          ? 'The GPU provider account is out of funds. Your reserved credits were returned.'
+          : 'The GPU provider rejected the request. Your reserved credits were returned.';
+        await refundUndelivered(owner, id, error.rejection, message);
+        return;
+      }
+      await database(sql => sql`update morphly_workspace.runs set status = 'unknown' where id = ${id} and status = 'dispatching'`);
+    }
+  }
+
+  async function refundUndelivered(owner, id, code, message) {
+    await database(async sql => {
+      await sql`select 1 from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment} for update`;
+      const [rejected] = await sql`
+        update morphly_workspace.runs set status = 'reserved'
+        where id = ${id} and owner_id = ${owner} and environment = ${environment}
+          and (status in ('dispatching','unknown') and provider_job_id is null
+            or provider = 'experiential' and status = 'submitted')
+        returning id
+      `;
+      if (rejected) await sql`
+        select morphly_workspace.settle_run(${id}, 'failed', 0, ${sql.json({ code, error: message })})
+      `;
+    });
+  }
+
+  async function finishExperiential(row, candidate, credits) {
+    if (!candidate || credits !== null && Number(credits) > Number(row.reserved)) {
+      await refundUndelivered(row.owner_id, row.id, 'gateway-incomplete',
+        'Morphly could not deliver a metered answer. Your reserved credits were returned.');
+      return;
+    }
+    if (credits === null) return;
+    await database(sql => sql`
+      select morphly_workspace.settle_experiential_run(${row.id}, ${credits}::numeric,
+        ${sql.json(candidate)})
+    `);
+  }
+
+  async function dispatchExperiential(owner, id, run, prepared) {
+    let outcome;
+    try {
+      outcome = await experiential.complete({
+        quality: run.quality, mode: run.mode, operation: id,
+        messages: buildMessages({ ...run, ...prepared }),
+      });
+    } catch {
+      await database(sql => sql`update morphly_workspace.runs set status = 'unknown' where id = ${id} and status = 'dispatching'`);
+      return;
+    }
+    if (outcome.rejected) {
+      await refundUndelivered(owner, id, 'gateway-rejected', outcome.rejected + ' Your reserved credits were returned.');
+      return;
+    }
+    const [submitted] = await database(sql => sql`
+      update morphly_workspace.runs set status = 'submitted', provider_job_id = ${outcome.providerId},
+        dispatch_input = ${sql.json({ candidate: outcome.output, credits: outcome.credits, billable: outcome.billable })}
+      where id = ${id} and status in ('dispatching','unknown')
+      returning *
+    `);
+    if (submitted) await finishExperiential(submitted, outcome.billable ? outcome.output : null, outcome.credits);
+  }
+
+  async function inspectExperiential(row, cancel) {
+    const age = Date.now() - new Date(row.created_at).getTime();
+    if (cancel && !terminal.has(row.status)) throw new PreviewError(409, 'This provider request is already being processed.');
+    if (row.status === 'reserved' && age > 35000) await settle(row.id, 'failed');
+    if (row.status === 'submitted') {
+      const saved = row.dispatch_input;
+      let credits = saved?.credits ?? null;
+      if (credits === null && saved?.billable && saved.candidate && env.EXPLABS_API_KEY) {
+        const [poll] = await database(sql => sql`
+          update morphly_workspace.runs set preview_polled_at = now()
+          where id = ${row.id} and status = 'submitted'
+            and (preview_polled_at is null or preview_polled_at < now() - interval '3 seconds')
+          returning id
+        `);
+        if (poll) {
+          try {
+            experiential ??= createExperiential({ key: env.EXPLABS_API_KEY, transport });
+            credits = await experiential.generationCost(row.provider_job_id);
+          } catch { /* Let delayed usage reconcile on a later poll. */ }
+        }
+      }
+      if (credits !== null || !saved?.candidate || !saved?.billable || age > 120000) {
+        await finishExperiential(row, saved?.billable && credits !== null ? saved.candidate : null, credits);
+      }
+    }
+    if (['dispatching', 'unknown'].includes(row.status) && age > 120000) {
+      await refundUndelivered(row.owner_id, row.id, 'gateway-unconfirmed',
+        'The provider did not return an answer. Your reserved credits were returned.');
+    }
+    return send({ job: publicJob(await getRun(row.owner_id, row.id)), wallet: await walletSnapshot(row.owner_id) });
+  }
+
+  async function start(owner, run, signal) {
+    const eligible = hasModelAccess(owner);
+    if (live && !eligible) throw new PreviewError(403, 'Live model access is unavailable for this account.');
+    if (hosted) {
+      const tier = qualityTiers.find(entry => entry.id === (run.quality ?? defaultQuality));
+      if (!tier) throw new PreviewError(400, 'Choose a supported response quality.');
+      run = { ...run, quality: tier.id, model: tier.model };
+    } else if (live && run.mode === 'research' && !inference.canSearch) {
+      throw new PreviewError(503, modes[run.mode].label + ' is unavailable right now.');
+    }
+    const paid = eligible && (live || (['chat', 'reason', 'research'].includes(run.mode) &&
+      (run.mode !== 'research' || inference.canSearch)));
+    if (paid && run.attachment) throw new PreviewError(400, 'Send a text prompt without the attachment.');
+    const claim = await reserve(owner, run, paid);
+    if (claim.created && paid) await dispatch(owner, claim.id, run);
+    if (claim.created && !paid) {
+      try {
+        const output = await demoProvider.run(run, signal);
+        await settle(claim.id, 'complete', modes[run.mode].charge, output);
+      } catch {
+        await settle(claim.id, 'failed');
+      }
+    }
+    return send({ job: publicJob(await getRun(owner, claim.id)), wallet: await walletSnapshot(owner) }, 202);
+  }
+
+  async function startModel(owner, request) {
+    if (hosted) throw new PreviewError(409, 'Hosted models are ready without activation.');
+    if (!hasModelAccess(owner)) throw new PreviewError(403, 'Live model access is unavailable for this account.');
+    const body = await requestJson(request, 1024);
+    if (!uuid.test(body?.requestId || '') || body?.cost !== activationCost) {
+      throw new PreviewError(400, 'Refresh Morphly to confirm the activation cost.');
+    }
+    const run = { requestId: body.requestId, mode: 'chat', purpose: 'activation' };
+    const claim = await reserve(owner, run, true);
+    if (claim.created) await dispatch(owner, claim.id, run);
+    return send({ model: await modelSnapshot(owner), wallet: await walletSnapshot(owner) }, 202);
+  }
+
+  async function reconcile(row, cancel) {
+    let provider;
+    try {
+      provider = await (cancel ? inference.cancel(row.provider_job_id, row.endpoint_id)
+        : inference.status(row.provider_job_id, row.endpoint_id));
+    } catch (error) {
+      // Runpod deletes expired jobs. Allow time for dispatch and the full job lifetime.
+      const missing = error.status === 404 || row.mode === 'image' && [401, 403].includes(error.status);
+      if (missing && Date.now() - new Date(row.created_at).getTime() >= 16 * 60_000) {
+        await settle(row.id, 'failed');
+      }
+      return;
+    }
+    if (provider.status === 'COMPLETED') {
+      const text = finalAnswer(provider.output);
+      const sources = (row.dispatch_input?.sources || []).map(({ label, url }) => ({ label, url }));
+      let output = text ? { text, sources } : null;
+      if (row.purpose === 'activation') {
+        output = text ? { activated: true } : null;
+      } else if (live && row.mode === 'build') {
+        const artifact = generatedPage(text);
+        output = artifact ? { text: 'I built ' + artifact.title + '.', artifact } : null;
+      } else if (live && row.mode === 'image') {
+        const imageUrl = generatedImage(provider.output);
+        output = imageUrl ? { text: 'Your image is ready.', imageUrl } : null;
+      }
+      if (!output) {
+        await settle(row.id, 'failed');
+        return;
+      }
+      const sentAt = row.dispatch_input?.sentAt;
+      const duration = Number(provider.delayTime) + Number(provider.executionTime);
+      // Start the idle clock at provider completion, even if a tab resumes later.
+      const activityAt = live && row.endpoint_id === inference.endpoint && Number.isFinite(sentAt)
+        ? new Date(Math.min(Date.now(), sentAt + (Number.isFinite(duration) && duration >= 0 ? duration : 0))).toISOString()
+        : null;
+      const credits = row.purpose === 'activation' ? Number(row.reserved)
+        : row.mode === 'image' ? 48 : modes[row.mode].charge;
+      await settle(row.id, 'complete', credits, output, activityAt);
+    } else if (provider.status === 'IN_PROGRESS' && row.dispatch_input?.fastChat && !cancel) {
+      const partial = streamedAnswer(await inference.stream(row.provider_job_id, row.endpoint_id).catch(() => null));
+      if (partial) await database(sql => sql`
+        update morphly_workspace.runs
+          set dispatch_input = jsonb_set(dispatch_input, '{partial}', to_jsonb(${partial}::text))
+        where id = ${row.id} and status = 'submitted'
+          and char_length(coalesce(dispatch_input->>'partial', '')) < ${partial.length}
+      `);
+    } else if (provider.status === 'CANCELLED' && row.dispatch_input?.fastChat) {
+      // A requested stop preserves and charges only a response whose text was already delivered.
+      await database(async sql => {
+        await sql`select 1 from morphly_workspace.wallets
+          where owner_id = ${row.owner_id} and environment = ${row.environment} for update`;
+        const [current] = await sql`select dispatch_input from morphly_workspace.runs
+          where id = ${row.id} and status = 'submitted' for update`;
+        if (!current) return;
+        const partial = current.dispatch_input?.partial;
+        await sql`select morphly_workspace.settle_run(${row.id}, ${partial ? 'complete' : 'cancelled'},
+          ${partial ? modes.chat.charge : 0}, ${partial ? sql.json({ text: partial, stopped: true }) : null})`;
+      });
+    } else if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
+      await settle(row.id, provider.status === 'CANCELLED' ? 'cancelled' : 'failed');
+    }
+  }
+
+  async function inspect(owner, id, cancel) {
+    const row = await getRun(owner, id);
+    if (row.provider === 'experiential') return inspectExperiential(row, cancel);
+    const age = Date.now() - new Date(row.created_at).getTime();
+    if (row.status === 'reserved' && (cancel || age > 35000)) await settle(id, cancel ? 'cancelled' : 'failed');
+    if (row.status === 'dispatching' && age > 35000) {
+      await database(sql => sql`update morphly_workspace.runs set status = 'unknown' where id = ${id} and status = 'dispatching'`);
+    }
+    if (inference && row.status === 'submitted' &&
+      (row.endpoint_id === inference.endpoint || row.mode === 'image' && row.endpoint_id === retiredImageEndpoint)) {
+      const [poll] = await database(sql => sql`
+        update morphly_workspace.runs set preview_polled_at = now()
+        where id = ${id} and status = 'submitted'
+          and (preview_polled_at is null or preview_polled_at < now() -
+            (${row.dispatch_input?.fastChat ? 750 : 2000} * interval '1 millisecond'))
+        returning id
+      `);
+      if (poll) await reconcile(row, cancel);
+    }
+    return send({
+      job: publicJob(await getRun(owner, id)), wallet: await walletSnapshot(owner),
+      ...(live ? { model: await modelSnapshot(owner) } : {}),
+    });
+  }
+
+  return {
+    webhook: (request, sandbox) => (sandbox ? sandboxPayments : payments).webhook(request),
+    async readiness() {
+      const [databaseStatus, authStatus] = await Promise.allSettled([
+        database(async sql => {
+          const [roles] = await sql`
+            select (select count(*) from pg_tables where schemaname = 'morphly_workspace' and rowsecurity
+              and tablename in ('wallets','runs','credit_orders','ledger','preview_sessions','preview_auth_limits',
+                'conversations','run_history','memories')) = 9
+              and not has_table_privilege('anon', 'morphly_workspace.memories', 'SELECT')
+              and not has_table_privilege('authenticated', 'morphly_workspace.memories', 'SELECT')
+              and has_table_privilege(current_user, 'morphly_workspace.memories', 'INSERT')
+              and has_table_privilege(current_user, 'morphly_workspace.preview_sessions', 'INSERT')
+              and has_table_privilege(current_user, 'morphly_workspace.run_history', 'INSERT')
+              and (not ${live} or to_regclass('morphly_workspace.morphly_live_activity') is not null)
+              and (not ${hosted} or to_regclass('morphly_workspace.morphly_experiential_rate') is not null) as ready
+          `;
+          return roles?.ready;
+        }),
+        transport(new URL('/auth/v1/settings', authURL), {
+          headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
+          redirect: 'error', signal: AbortSignal.timeout(5000),
+        }).then(response => response.ok),
+      ]);
+      return {
+        database: databaseStatus.status === 'fulfilled' && databaseStatus.value ? 'ready' : 'unavailable',
+        auth: authStatus.status === 'fulfilled' && authStatus.value ? 'ready' : 'unavailable',
+        ...(live ? {
+          live: true, modelConfigured: Boolean(hosted ? experiential : inference),
+          researchConfigured: Boolean(hosted ? experiential : inference?.canSearch),
+          imageConfigured: false, checkoutEnabled: payments.enabled,
+          ...(hosted ? { textProvider: 'experiential' } : inference ? { textProvider: 'runpod' } : {}),
+        } : {}),
+        ...(databaseStatus.status === 'fulfilled' && databaseStatus.value ? {} : { databaseIssue: databaseIssue(databaseStatus) }),
+      };
+    },
+
+    async handle(request, route, url) {
+      if (['auth/login', 'auth/signup', 'auth/logout'].includes(route) && request.method === 'POST') {
+        return authentication(request, route, url.origin);
+      }
+      const account = await accountFor(request);
+      if (!account && route.startsWith('admin/')) throw new PreviewError(401, 'Sign in to your Morphly workspace.');
+      if (!account) return null;
+      if (request.headers.has('x-morphly-workspace') && request.headers.get('x-morphly-workspace') !== account.id) {
+        throw new PreviewError(409, 'Your session changed. Reload Morphly.');
+      }
+      if (route.startsWith('admin/')) {
+        if (live && route === 'admin/grant' && request.method === 'POST') {
+          return grantWalletCredits(request, account.id, database);
+        }
+        if (!live || request.method !== 'GET') throw new PreviewError(404, 'Report unavailable.');
+        return adminReport({ route, params: url.searchParams, owner: account.id, database, env, transport });
+      }
+      if (live && route === 'referrals/code' && request.method === 'GET') {
+        return send({ code: await database(sql => inviteCode(sql, account.id)) });
+      }
+      if (live && route === 'feedback' && request.method === 'POST') return saveFeedback(request, account.id, database);
+      if (route === 'session' && request.method === 'GET') {
+        if (live) await database(sql => ensureWallet(sql, account.id));
+        return send({
+          account, authAvailable: true, live,
+          provider: hasModelAccess(account.id) ? (hosted ? 'experiential' : 'runpod') : live ? null : 'demo',
+          modelName: hasModelAccess(account.id) && !hosted ? inference.model : null, memoryAvailable: true,
+          history: !url.searchParams.has('wallet') ? await readHistory(account.id) : null,
+          wallet: await walletSnapshot(account.id),
+          ...(live ? {
+            admin: !url.searchParams.has('wallet') && await database(sql => isAdmin(sql, account.id)),
+            model: await modelSnapshot(account.id),
+            pack: hasModelAccess(account.id) ? payments.pack : null,
+            topUp: hasModelAccess(account.id) ? payments.topUp : null,
+          } : {}),
+        });
+      }
+      if (live && route === 'model/start' && request.method === 'POST') return startModel(account.id, request);
+      if (route === 'credits/checkout' && request.method === 'POST') {
+        if (live && !hasModelAccess(account.id)) throw new PreviewError(403, 'Live model access is unavailable for this account.');
+        await database(sql => ensureWallet(sql, account.id));
+        return payments.checkout(request, account.id);
+      }
+      if (route === 'memory') return memory(request, account.id);
+      if (route === 'jobs' && request.method === 'POST') return start(account.id, validateRun(await requestJson(request)), request.signal);
+      const match = /^jobs\/([a-f0-9-]+)(\/cancel)?$/i.exec(route);
+      if (match && uuid.test(match[1]) && request.method === (match[2] ? 'POST' : 'GET')) {
+        return inspect(account.id, match[1], Boolean(match[2]));
+      }
+      throw new PreviewError(404, 'Endpoint unavailable.');
+    },
+  };
+}

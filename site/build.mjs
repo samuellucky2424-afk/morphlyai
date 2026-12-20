@@ -1,0 +1,212 @@
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { features } from './pages.mjs';
+import { topUpCreditStops } from '../public/credits.js';
+import { modes } from '../public/modes.js';
+
+const origin = 'https://morphly-ai-demo.vercel.app';
+const workspace = 'https://morphly-ai-demo-lus-projects-b2662b64.vercel.app/';
+const output = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('../public/', import.meta.url));
+const env = process.env;
+
+function escape(value) {
+  return value.replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[character]);
+}
+
+function verification(name, value) {
+  return /^[a-z0-9_-]{8,120}$/i.test(value ?? '') ? '<meta name="' + name + '" content="' + value + '">' : '';
+}
+
+const clarityId = /^[a-z0-9]{5,24}$/i.test(env.MORPHLY_CLARITY_PROJECT_ID ?? '') ? env.MORPHLY_CLARITY_PROJECT_ID : null;
+const reviewsUrl = /^https:\/\/(?:www\.)?trustpilot\.com\/review\/[a-z0-9.-]+\/?$/i.test(env.MORPHLY_TRUSTPILOT_URL ?? '')
+  ? env.MORPHLY_TRUSTPILOT_URL
+  : null;
+const minimumCredits = topUpCreditStops[0];
+const rate = Number(env.BACHS_TOPUP_MINOR_PER_CREDIT);
+const priceMinor = rate * minimumCredits;
+const startingPrice = env.MORPHLY_BACHS_CHECKOUT === '1' && ['USD', 'NGN'].includes(env.BACHS_TOPUP_CURRENCY) &&
+  Number.isSafeInteger(rate) && rate > 0 && Number.isSafeInteger(priceMinor)
+  ? new Intl.NumberFormat('en-US', { style: 'currency', currency: env.BACHS_TOPUP_CURRENCY }).format(priceMinor / 100)
+  : null;
+const activationCredits = Number(env.MORPHLY_ACTIVATION_CREDITS);
+const textPricing = env.MORPHLY_TEXT_PROVIDER === 'experiential'
+  ? '<li><h3>Pick a response quality</h3><p>The quality setting changes the model and response budget. Text usage is billed by token.</p></li>'
+  : '<li><h3>See the cost of a reply</h3><p>' +
+    Object.values(modes).filter(mode => mode.charge).map(mode => mode.label + ' costs ' + mode.charge + ' credits').join(', ') +
+    ' per completed request.' + (Number.isSafeInteger(activationCredits) && activationCredits > 0
+      ? ' Starting the model costs ' + activationCredits + ' credits once it is ready.' : '') + '</p></li>';
+
+function workspaceLink(mode) {
+  return mode ? workspace + '?mode=' + mode : workspace;
+}
+
+function frame({ path, title, description, body }) {
+  const canonical = origin + path;
+  const pageTitle = escape(title + ' | Morphly');
+  const summary = escape(description);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${pageTitle}</title>
+  <meta name="description" content="${summary}">
+  <link rel="canonical" href="${canonical}">
+  <meta property="og:site_name" content="Morphly">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="${pageTitle}">
+  <meta property="og:description" content="${summary}">
+  <meta property="og:url" content="${canonical}">
+  ${path === '/' ? verification('google-site-verification', env.MORPHLY_GOOGLE_SITE_VERIFICATION) : ''}
+  ${path === '/' ? verification('msvalidate.01', env.MORPHLY_BING_SITE_VERIFICATION) : ''}
+  <link rel="preload" href="/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/marketing.css">
+  ${clarityId ? `<meta name="morphly-clarity-project" content="${clarityId}">
+  <script src="/marketing.js" defer></script>` : ''}
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead wrap">
+    <a class="wordmark" href="/"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
+    <nav aria-label="Main navigation">
+      <a href="/#features">Features</a>
+      <a href="/pricing"${path === '/pricing' ? ' aria-current="page"' : ''}>Pricing</a>
+      <a class="button button-small" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main id="main" class="wrap">${body}</main>
+  <footer class="footer wrap">
+    <a class="wordmark" href="/"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
+    <nav aria-label="Footer navigation">
+      <a href="/#features">Features</a>
+      <a href="/pricing">Pricing</a>
+      ${reviewsUrl ? `<a href="${reviewsUrl}" rel="noopener noreferrer">Read or leave a review</a>` : ''}
+      ${clarityId ? '<button type="button" id="analytics-settings">Analytics preferences</button>' : ''}
+    </nav>
+  </footer>
+  ${clarityId ? `<dialog id="analytics-dialog" aria-labelledby="analytics-title">
+    <h2 id="analytics-title">Analytics preferences</h2>
+    <p>Optional Microsoft Clarity analytics help us understand how people use these public pages.</p>
+    <form method="dialog"><button value="off">Decline</button><button class="button" value="on">Allow analytics</button></form>
+  </dialog>` : ''}
+</body>
+</html>
+`;
+}
+
+function featureLinks(items) {
+  return `<ul class="feature-list">${items.map(item => `<li>
+    <a href="/features/${item.slug}">
+      <h3>${escape(item.name)}</h3>
+      <p>${escape(item.description)}</p>
+      <span aria-hidden="true">↗</span>
+    </a>
+  </li>`).join('')}</ul>`;
+}
+
+const home = frame({
+  path: '/',
+  title: 'An AI workspace for chat, research, and building',
+  description: 'Chat, compare ideas, research with sources, and preview websites in Morphly. Top up your wallet with usage-based credits.',
+  body: `<section class="hero">
+    <div class="hero-copy">
+      <h1>Ask better questions. <em>Make things.</em></h1>
+      <p>Write with AI, research with source links, and build a website you can preview. All in one workspace.</p>
+      <div class="actions"><a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a>
+      <a class="quiet-link" href="#features">Explore features <span aria-hidden="true">↓</span></a></div>
+    </div>
+    <figure class="workspace-example">
+      <figcaption>Example workspace</figcaption>
+      <div class="example-title"><span class="mark" aria-hidden="true">✦</span><strong>Website Builder</strong></div>
+      <p class="example-prompt">Build a one-page site for a coastal café called Northwind.</p>
+      <div class="example-result">
+        <div class="example-bar">Preview</div>
+        <div class="cafe">
+          <p>COASTAL CAFÉ</p>
+          <strong>Northwind</strong>
+          <p>A slow breakfast by the water.</p>
+          <div class="cafe-line"><span>Citrus oats</span><span>9</span></div>
+          <div class="cafe-line"><span>Soft egg on toast</span><span>7</span></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+  <section id="features" class="section">
+    <h2>Choose what you want to do.</h2>
+    ${featureLinks(features)}
+  </section>
+  <section class="credit-band">
+    <div><h2>Pay as you go.</h2><p>Top up your wallet when you need more credits.</p></div>
+    <a class="quiet-link" href="/pricing">See credit pricing <span aria-hidden="true">↗</span></a>
+  </section>`,
+});
+
+function featurePage(feature) {
+  const { name, title, slug, mode, heading, description, intro, prompt, uses } = feature;
+  return frame({
+    path: '/features/' + slug,
+    title, description,
+    body: `<section class="feature-hero">
+      <div><a class="crumb" href="/#features">← All features</a>
+      <h1>${escape(heading)}</h1><p>${escape(intro)}</p>
+      <a class="button" href="${workspaceLink(mode)}">Open ${escape(name)} <span aria-hidden="true">↗</span></a></div>
+      <aside class="prompt-example"><h2>Try this prompt</h2><blockquote>${escape(prompt)}</blockquote></aside>
+    </section>
+    <section class="section"><h2>How to use ${escape(name)}</h2>
+      <ol class="use-list">${uses.map(([label, detail]) => `<li><h3>${escape(label)}</h3><p>${escape(detail)}</p></li>`).join('')}</ol>
+    </section>
+    <section class="section related"><h2>Explore more</h2>${featureLinks(features.filter(item => item.slug !== slug))}</section>`,
+  });
+}
+
+const pricing = frame({
+  path: '/pricing',
+  title: 'Pay-as-you-go AI Credits',
+  description: 'See how Morphly credits work, how to top up your wallet, and where to review usage.',
+  body: `<section class="feature-hero"><div><h1>Credits when you need them.</h1>
+    <p>Morphly uses a pay-as-you-go wallet. Add credits in your account and pay for the tools you use.</p>
+    <a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a></div>
+    <aside class="prompt-example"><h2>Top up your way</h2>
+    ${startingPrice ? `<p class="starting-price"><strong>${escape(startingPrice)}</strong> for ${minimumCredits} credits</p>` : ''}
+    <p>Choose an amount in your wallet to see how many credits it buys. Bachs shows the total and any processing fee before payment.</p></aside>
+  </section>
+  <section class="section"><h2>How credits work</h2>
+    <ol class="use-list">
+      <li><h3>Choose a top-up</h3><p>Sign in, open Wallet, and choose how many credits to add. Checkout is available for eligible accounts.</p></li>
+      ${textPricing}
+      <li><h3>Check your wallet</h3><p>See what’s available, what’s reserved for active requests, and your recent usage.</p></li>
+    </ol></section>`,
+});
+
+const pages = [
+  { path: '/', file: 'marketing-home.html', html: home },
+  ...features.map(feature => ({
+    path: '/features/' + feature.slug,
+    file: 'marketing-' + feature.slug + '.html',
+    html: featurePage(feature),
+  })),
+  { path: '/pricing', file: 'marketing-pricing.html', html: pricing },
+];
+const sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n' +
+  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+  pages.map(page => '  <url><loc>' + origin + page.path + '</loc></url>').join('\n') + '\n</urlset>\n';
+const robots = [
+  'User-agent: *', 'Disallow: /',
+  ...pages.map(({ path }) => 'Allow: ' + path + '$'),
+  'Allow: /sitemap.xml$', 'Allow: /marketing.css$', 'Allow: /marketing.js$', 'Allow: /instrument-serif.woff2$',
+  'Sitemap: ' + origin + '/sitemap.xml',
+].join('\n') + '\n';
+
+await mkdir(output, { recursive: true });
+await Promise.all([
+  ...pages.map(page => writeFile(resolve(output, page.file), page.html)),
+  writeFile(resolve(output, 'robots.txt'), robots),
+  writeFile(resolve(output, 'sitemap.xml'), sitemap),
+  copyFile(new URL('../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', import.meta.url),
+    resolve(output, 'vendor-markdown-it.js')),
+  copyFile(new URL('../node_modules/markdown-it/LICENSE', import.meta.url), resolve(output, 'vendor-markdown-it-license.txt')),
+]);
+console.log('Built ' + pages.length + ' public Morphly pages, robots.txt, and sitemap.xml.');

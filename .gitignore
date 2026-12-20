@@ -1,0 +1,11 @@
+.data/
+.env
+.env.*
+.vercel/
+node_modules/
+supabase/.temp/
+__pycache__/
+public/marketing-*.html
+public/robots.txt
+public/sitemap.xml
+public/vendor-markdown-it*

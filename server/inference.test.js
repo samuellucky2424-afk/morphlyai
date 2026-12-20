@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it';
 import { createAnswerFormatter } from '../public/answer-format.js';
 import { artifactHtml, buildPage } from '../public/artifact.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { buildMessages, createInference, finalAnswer, generatedPage, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, finalAnswer, generatedPage, streamedAnswer } from './inference.js';
 
 test('the approved worker returns final content only', () => {
   assert.equal(finalAnswer({ choices: [{ message: { reasoning_content: 'private', content: 'Answer' } }] }), 'Answer');
@@ -12,6 +12,17 @@ test('the approved worker returns final content only', () => {
   assert.equal(finalAnswer({ answer: '<think>unfinished private draft' }), '');
   assert.equal(finalAnswer({ choices: [{ message: { reasoning_content: 'no answer' } }] }), '');
   assert.equal(finalAnswer([{ partial: 'Answer' }, { answer: 'Answer complete' }]), 'Answer complete');
+});
+
+test('length-limited replies are detected without labelling natural endings as cut off', () => {
+  const partial = { output: { partial: 'The first' } };
+  const capped = { output: { answer: 'The first part', finish_reason: 'length' } };
+  assert.equal(answerLimitReached([partial, capped], 'chat', true), true);
+  assert.equal(answerLimitReached({ choices: [{ finish_reason: 'length' }] }, 'research'), true);
+  assert.equal(answerLimitReached({ finish_reason: 'stop', metrics: { output_tokens: 192 } }, 'chat', true), false);
+  assert.equal(answerLimitReached({ metrics: { output_tokens: 192 } }, 'chat', true), true);
+  assert.equal(answerLimitReached({ metrics: { generated_tokens: 640 } }, 'reason'), true);
+  assert.equal(answerLimitReached({ metrics: { output_tokens: 191 } }, 'chat', true), false);
 });
 
 test('Fast Chat requests a non-thinking stream and accepts cumulative answer text only', async () => {

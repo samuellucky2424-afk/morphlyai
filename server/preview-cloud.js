@@ -1,7 +1,7 @@
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { buildMessages, createInference, finalAnswer, generatedImage, generatedPage, retiredImageEndpoint, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, finalAnswer, generatedImage, generatedPage, retiredImageEndpoint, streamedAnswer } from './inference.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
 import { createPayments, sandboxBachsEnv } from './payments.js';
@@ -625,6 +625,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       } else if (live && row.mode === 'image') {
         const imageUrl = generatedImage(provider.output);
         output = imageUrl ? { text: 'Your image is ready.', imageUrl } : null;
+      } else if (output && answerLimitReached(provider.output, row.mode, row.dispatch_input?.fastChat)) {
+        output.truncated = true;
       }
       if (!output) {
         await settle(row.id, 'failed');

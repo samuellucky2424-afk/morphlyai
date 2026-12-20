@@ -5,9 +5,13 @@ export const retiredImageEndpoint = 'black-forest-labs-flux-1-schnell';
 const id = /^[A-Za-z0-9_-]{2,150}$/;
 const rejectedSubmissionStatuses = new Set([400, 401, 402, 403, 404, 405, 410, 413, 415, 422, 429]);
 
-export function finalAnswer(output) {
+function completion(output) {
   const result = Array.isArray(output) ? output.findLast(entry => typeof (entry?.output ?? entry)?.answer === 'string') ?? output[0] : output;
-  const final = result?.output ?? result;
+  return result?.output ?? result;
+}
+
+export function finalAnswer(output) {
+  const final = completion(output);
   const choice = final?.choices?.[0];
   let text = final?.answer ?? choice?.message?.content;
   if (typeof text !== 'string') return '';
@@ -17,6 +21,15 @@ export function finalAnswer(output) {
   const open = text.search(/<\s*(?:think|analysis)\b|<\|channel\|>analysis/i);
   if (open >= 0) text = text.slice(0, open);
   return text.trim().slice(0, 14000);
+}
+
+export function answerLimitReached(output, mode, fastChat = false) {
+  const final = completion(output);
+  const reason = final?.finish_reason ?? final?.choices?.[0]?.finish_reason;
+  if (reason != null) return reason === 'length';
+  // Workers already running during rollout report usage without a finish reason.
+  return fastChat && final?.metrics?.output_tokens === 192 ||
+    mode === 'reason' && final?.metrics?.generated_tokens === 640;
 }
 
 export function streamedAnswer(response) {

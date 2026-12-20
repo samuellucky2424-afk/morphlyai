@@ -20,7 +20,9 @@ COPY_CHUNK_BYTES = 8 * 1024**2
 COPY_RANGE_BYTES = 2 * 1024**3
 COPY_WORKERS = 8
 DEEP_REASONING_TOKENS = 224
-DEEP_COMPLETION_TOKENS = 640
+CHAT_COMPLETION_TOKENS = 768
+STANDARD_COMPLETION_TOKENS = 1024
+DEEP_COMPLETION_TOKENS = 1152
 startup_lock = threading.Lock()
 llama_process = None
 offloaded_layers = None
@@ -91,12 +93,12 @@ def completion_request(messages, deep, stream=False):
                      "\nWork directly from the key constraints and check your conclusion once."}, *messages[1:]]
     payload = {
         "messages": messages, "stream": stream,
-        "max_tokens": 192 if stream else DEEP_COMPLETION_TOKENS if deep else 640,
+        "max_tokens": CHAT_COMPLETION_TOKENS if stream else DEEP_COMPLETION_TOKENS if deep else STANDARD_COMPLETION_TOKENS,
         "chat_template_kwargs": {"enable_thinking": deep},
         "reasoning_format": "deepseek",
     }
     if deep:
-        payload["reasoning_budget_tokens"] = DEEP_REASONING_TOKENS
+        payload["thinking_budget_tokens"] = DEEP_REASONING_TOKENS
         payload["temperature"] = 0.4
     else:
         payload["reasoning_effort"] = "none"
@@ -115,12 +117,16 @@ def infer(messages, deep, timeout=125):
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.load(response)
-        answer = final_answer(result["choices"][0]["message"])
+        choice = result["choices"][0]
+        answer = final_answer(choice["message"])
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         return {"error": "Inference did not complete."}
     if not answer:
         return {"error": "No final answer was returned."}
-    output = {"answer": answer, "model": REPOSITORY, "revision": REVISION}
+    output = {
+        "answer": answer, "model": REPOSITORY, "revision": REVISION,
+        "finish_reason": choice.get("finish_reason"),
+    }
     if deep:
         usage = result.get("usage") or {}
         timings = result.get("timings") or {}
@@ -158,6 +164,7 @@ def stream_chat(messages, measure_gpu=False):
     usage = timings = {}
     gpu = {}
     finished = False
+    finish_reason = None
     try:
         with urllib.request.urlopen(completion_request(messages, False, stream=True), timeout=85) as response:
             for line in response:
@@ -171,7 +178,11 @@ def stream_chat(messages, measure_gpu=False):
                 usage = event.get("usage") or usage
                 timings = event.get("timings") or timings
                 choices = event.get("choices") or []
-                delta = choices[0].get("delta", {}).get("content") if choices else None
+                if not choices:
+                    continue
+                choice = choices[0]
+                finish_reason = choice.get("finish_reason") or finish_reason
+                delta = choice.get("delta", {}).get("content")
                 if not isinstance(delta, str) or not delta:
                     continue
                 now = time.monotonic()
@@ -201,7 +212,10 @@ def stream_chat(messages, measure_gpu=False):
         **gpu,
     }
     print("Morphly inference " + json.dumps(metrics), flush=True)
-    yield {"answer": answer, "model": REPOSITORY, "revision": REVISION, "metrics": metrics}
+    yield {
+        "answer": answer, "model": REPOSITORY, "revision": REVISION,
+        "finish_reason": finish_reason, "metrics": metrics,
+    }
 
 
 def staging_enabled():

@@ -255,6 +255,7 @@ function renderMessages(scroll) {
       if (!busy && thread.mode !== 'image' && (turn.prompt || turn.text)) {
         message.append(button('Edit & resend', 'edit', 'text-button edit-message', () => {
           if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement, reattach: false };
+          editDraft.continuing = false;
           editDraft.reattach = Boolean(turn.attachmentName);
           enhancement = null;
           promptInput.value = turn.prompt || turn.text;
@@ -311,6 +312,20 @@ function renderMessages(scroll) {
       }
       const actions = element('div', 'message-actions');
       actions.append(button('Copy', 'copy', 'text-button', () => copyText((turn.lead ? turn.lead + ' ' : '') + turn.text)));
+      if (turn.truncated) {
+        message.append(element('p', 'message-note', 'This reply reached the response length limit.'));
+        if (!busy && thread.turns.at(-1) === turn) actions.append(button('Continue', null, 'text-button', () => {
+          if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
+          editDraft.continuing = true;
+          enhancement = null;
+          clearAttachment();
+          promptInput.value = 'Continue my last answer from where it stopped. Avoid repeating earlier text.\n\n' +
+            'End of the previous answer: ' + JSON.stringify(turn.text.slice(-800));
+          showError('');
+          syncComposer();
+          promptInput.focus();
+        }));
+      }
       if (thread.mode !== 'image') actions.append(button('Regenerate', 'retry', 'text-button', () => submitRun(turn.prompt)));
       if (drawing) actions.append(button('Download PNG', 'download', 'text-button', () => {
         const download = element('a');
@@ -384,9 +399,9 @@ function syncComposer() {
   el('enhance-prompt').title = enhancement ? 'Restore your original draft' : 'Refine the draft in the composer';
   el('enhance-prompt').disabled = !hasText || Boolean(busy);
   el('edit-status').hidden = !editDraft;
-  el('edit-status-text').textContent = editDraft?.reattach && !attachment
-    ? 'Send this revision as a new turn. Reattach the file if needed.'
-    : 'Send this revision as a new turn.';
+  el('edit-status-text').textContent = editDraft?.continuing ? 'Send to continue the previous answer.'
+    : editDraft?.reattach && !attachment ? 'Send this revision as a new turn. Reattach the file if needed.'
+      : 'Send this revision as a new turn.';
   const ownRun = busy?.threadId === activeId;
   const ready = modelIsReady();
   const featureAvailable = mode !== 'research' || modelState?.research;

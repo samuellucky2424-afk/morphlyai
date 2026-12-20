@@ -1,4 +1,4 @@
-import { finalAnswer, generatedPage } from './inference.js';
+import { answerLimitReached, finalAnswer, generatedPage } from './inference.js';
 
 const origin = 'https://api.experientiallabs.ai';
 const subunits = 10_000_000n; // A test credit represents USD 0.01, or ten million nano-dollars.
@@ -90,6 +90,8 @@ export function createExperiential({ key, transport = fetch }) {
       if (mode === 'build' && text) {
         const artifact = generatedPage(text);
         output = artifact ? { text: 'I built ' + artifact.title + '.', artifact } : null;
+      } else if (output && answerLimitReached(result, mode)) {
+        output.truncated = true;
       }
       if (mode === 'research' && !sources.length) output = null;
       return {

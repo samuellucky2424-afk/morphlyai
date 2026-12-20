@@ -1,5 +1,5 @@
 export const topUpCreditStops = [500, 2500, 10000, 50000, 250000];
-export const topUpExample = { currency: 'USD', minorPerCredit: 1 };
+export const topUpExample = { currency: 'NGN', minorPerCredit: 1400 };
 
 export function parseTopUpAmount(value) {
   const amount = typeof value === 'string' ? value.trim() : '';

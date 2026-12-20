@@ -30,7 +30,7 @@ With live mode enabled, set `MORPHLY_TEXT_PROVIDER=experiential` and store `EXPL
 
 Experiential usage is charged at three times the provider-reported USD cost. One credit represents USD 0.01 during testing. The ledger supports fractional credits and settles the charge and release in one transaction. An ambiguous completion is never resubmitted. A response whose usage is delayed remains pending while Morphly looks up the settled cost.
 
-The wallet supports one-time Bachs top-ups from 500 through 250,000 whole credits. Set `BACHS_TOPUP_CURRENCY=USD` and `BACHS_TOPUP_MINOR_PER_CREDIT=1` for $5.00 per 500 credits. USD checkout uses the Bachs USD card corridor. The existing NGN rate and fixed-pack settings remain supported.
+The wallet supports one-time Bachs top-ups from 500 through 250,000 whole credits. In production, set `BACHS_TOPUP_CURRENCY=NGN` and `BACHS_TOPUP_MINOR_PER_CREDIT=1400` for ₦14 per credit, starting at ₦7,000 for 500 credits. NGN checkout requests Nigerian card and bank transfer.
 
 Set `BACHS_API_KEY` and `BACHS_WEBHOOK_SECRET` as server secrets, and set `BACHS_ORGANIZATION_ID` to the matching Bachs account. Register `https://morphly-ai-demo.vercel.app/api/payments/webhook` on the production Bachs account for `collection.succeeded` and set `BACHS_WEBHOOK_ORIGIN=https://morphly-ai-demo.vercel.app` on Vercel. That origin is accepted only for webhook delivery. Morphly credits an order once, after verifying the signature and matching the charge currency and amount with the stored order.
 

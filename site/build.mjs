@@ -29,7 +29,9 @@ const rate = Number(env.BACHS_TOPUP_MINOR_PER_CREDIT);
 const priceMinor = rate * minimumCredits;
 const startingPrice = env.MORPHLY_BACHS_CHECKOUT === '1' && ['USD', 'NGN'].includes(env.BACHS_TOPUP_CURRENCY) &&
   Number.isSafeInteger(rate) && rate > 0 && Number.isSafeInteger(priceMinor)
-  ? new Intl.NumberFormat('en-US', { style: 'currency', currency: env.BACHS_TOPUP_CURRENCY }).format(priceMinor / 100)
+  ? new Intl.NumberFormat('en', {
+    style: 'currency', currency: env.BACHS_TOPUP_CURRENCY, currencyDisplay: 'narrowSymbol',
+  }).format(priceMinor / 100)
   : null;
 const activationCredits = Number(env.MORPHLY_ACTIVATION_CREDITS);
 const textPricing = env.MORPHLY_TEXT_PROVIDER === 'experiential'

@@ -85,6 +85,7 @@ function frame({ path, title, description, body }) {
     <nav aria-label="Footer navigation">
       <a href="/#features">Features</a>
       <a href="/pricing">Pricing</a>
+      <a href="https://ai.morphly.fun/privacy">Privacy</a>
       ${reviewsUrl ? `<a href="${reviewsUrl}" rel="noopener noreferrer">Read or leave a review</a>` : ''}
       ${clarityId ? '<button type="button" id="analytics-settings">Analytics preferences</button>' : ''}
     </nav>
@@ -198,6 +199,7 @@ const sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n' +
 const robots = [
   'User-agent: *', 'Disallow: /',
   ...pages.map(({ path }) => 'Allow: ' + path + '$'),
+  'Allow: /privacy$',
   'Allow: /sitemap.xml$', 'Allow: /marketing.css$', 'Allow: /marketing.js$', 'Allow: /instrument-serif.woff2$',
   'Sitemap: ' + origin + '/sitemap.xml',
 ].join('\n') + '\n';

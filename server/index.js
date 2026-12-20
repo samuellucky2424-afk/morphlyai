@@ -21,6 +21,8 @@ wallet.recoverDemoJobs();
 const pending = new Map();
 const staticFiles = new Map([
   ['/','workspace.html', 'text/html; charset=utf-8'],
+  ['/privacy', 'privacy.html', 'text/html; charset=utf-8'],
+  ['/marketing.css', 'marketing.css', 'text/css; charset=utf-8'],
   ['/styles.css', 'styles.css', 'text/css; charset=utf-8'],
   ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
   ['/modes.js', 'modes.js', 'text/javascript; charset=utf-8'],

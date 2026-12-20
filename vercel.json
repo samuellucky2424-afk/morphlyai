@@ -12,7 +12,7 @@
       "statusCode": 303
     },
     {
-      "source": "/:path((?!(?:api/payments/webhook(?:/sandbox)?|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing|robots\\.txt|sitemap\\.xml|marketing\\.(?:css|js)|instrument-serif\\.woff2)$).+)",
+      "source": "/:path((?!(?:api/payments/webhook(?:/sandbox)?|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing|privacy|robots\\.txt|sitemap\\.xml|marketing\\.(?:css|js)|instrument-serif\\.woff2)$).+)",
       "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }],
       "destination": "https://morphly-ai-demo-lus-projects-b2662b64.vercel.app",
       "statusCode": 303
@@ -23,6 +23,7 @@
     { "source": "/", "missing": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }], "destination": "/workspace.html" },
     { "source": "/features/:feature(chat|deep-reasoning|web-research|website-builder|templates)", "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }], "destination": "/marketing-:feature.html" },
     { "source": "/pricing", "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }], "destination": "/marketing-pricing.html" },
+    { "source": "/privacy", "destination": "/privacy.html" },
     { "source": "/admin", "destination": "/admin.html" },
     { "source": "/api/admin/:report(overview|billing|records|grant)", "destination": "/api/gateway?route=admin/:report" },
     { "source": "/api/referrals/code", "destination": "/api/gateway?route=referrals/code" },

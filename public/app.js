@@ -479,7 +479,7 @@ function applyWallet(data) {
   }
   const ledger = el('ledger');
   ledger.replaceChildren();
-  const titles = { grant: liveMode ? 'Testing credit allocation' : 'Demo credit grant', admin_grant: 'Credits granted',
+  const titles = { grant: liveMode ? 'Credit grant' : 'Demo credit grant', admin_grant: 'Credits granted',
     reserve: 'Reserved', charge: 'Charged', refund: 'Returned', purchase: 'Purchased' };
   for (const entry of data.ledger) {
     const row = element('div', 'ledger-row');
@@ -866,7 +866,7 @@ function showAuth(nextMode) {
   const password = el('auth-password');
   const form = accountForms[nextMode];
   el('auth-title').textContent = form.title;
-  el('auth-detail').textContent = form.detail;
+  el('auth-detail').textContent = signup && liveMode ? 'Get 100 free credits with your new Morphly account.' : form.detail;
   el('auth-submit').textContent = form.submit;
   el('auth-switch-label').textContent = form.switchLabel || '';
   el('auth-switch').textContent = form.next;

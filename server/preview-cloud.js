@@ -10,6 +10,7 @@ import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, s
 import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
 
 const initialCredits = 8000;
+const signupBonusCredits = 100;
 const idleMinutes = 15;
 const cookieName = '__Host-morphly-preview';
 const tokenPattern = /^[a-f0-9]{64}$/;
@@ -111,14 +112,16 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     (live && payments.enabled && env.MORPHLY_LIVE_USERS === '1')));
 
   async function ensureWallet(sql, owner) {
-    const credits = live ? (owner === tester ? liveGrant : 0) : initialCredits;
-    const [created] = await sql`
-      insert into morphly_workspace.wallets(owner_id, environment, available) values (${owner}, ${environment}, ${credits})
-      on conflict do nothing returning owner_id
-    `;
-    if (created && credits) await sql`
+    const credits = live ? Math.max(signupBonusCredits, owner === tester ? liveGrant : 0) : initialCredits;
+    await sql`
+      with new_wallet as (
+        insert into morphly_workspace.wallets (owner_id, environment, available)
+        values (${owner}, ${environment}, ${credits})
+        on conflict (owner_id, environment) do nothing
+        returning owner_id, environment, available
+      )
       insert into morphly_workspace.ledger (owner_id, environment, kind, credits, available_delta)
-      values (${owner}, ${environment}, 'grant', ${credits}, ${credits})
+      select owner_id, environment, 'grant', available, available from new_wallet
     `;
   }
 
@@ -769,7 +772,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       }
       if (route.startsWith('admin/')) {
         if (live && route === 'admin/grant' && request.method === 'POST') {
-          return grantWalletCredits(request, account.id, database);
+          return grantWalletCredits(request, account.id, database, ensureWallet);
         }
         if (!live || request.method !== 'GET') throw new PreviewError(404, 'Report unavailable.');
         return adminReport({ route, params: url.searchParams, owner: account.id, database, env, transport });

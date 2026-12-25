@@ -9,7 +9,7 @@ export async function isAdmin(sql, owner) {
   return Boolean(row);
 }
 
-export async function grantWalletCredits(request, actor, database) {
+export async function grantWalletCredits(request, actor, database, ensureWallet) {
   return database(async sql => {
     if (!await isAdmin(sql, actor)) throw new PreviewError(403, 'This account cannot grant credits.');
     const body = await requestJson(request, 4096);
@@ -36,9 +36,7 @@ export async function grantWalletCredits(request, actor, database) {
       }
       return send({ id: previous.id, credits }, 200);
     }
-    await sql`
-      insert into morphly_workspace.wallets(owner_id, environment) values (${account.id}, 'live') on conflict do nothing
-    `;
+    await ensureWallet(sql, account.id);
     const [wallet] = await sql`
       update morphly_workspace.wallets set available = available + ${credits}
       where owner_id = ${account.id} and environment = 'live' and available <= 9007199254740991 - ${credits}::numeric

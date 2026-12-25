@@ -110,7 +110,7 @@ export function createBachs({ apiKey, webhookSecret, organizationId, appOrigin, 
       if (!verifiedBody(rawBody, signatureHeader, webhookSecret, now)) throw new Error('Invalid Bachs webhook signature.');
       const event = JSON.parse(rawBody.toString('utf8'));
       if (event?.organization_id !== organizationId) throw new Error('Bachs webhook organization mismatch.');
-      if (['refund.succeeded', 'dispute.lost'].includes(event.type) ||
+      if (['refund.paid', 'dispute.lost'].includes(event.type) ||
           event.type === 'dispute.created' && event.data?.inquiry === false && event.data.status !== 'won' ||
           event.type === 'dispute.updated' && event.data?.inquiry === false && ['needs_response', 'under_review', 'lost'].includes(event.data.status)) {
         if (!validId(event.id) || !validId(event.data?.charge_id)) return null;

@@ -251,3 +251,5 @@ grant execute on function morphly_workspace.require_live_signup_claim() to servi
 create trigger ledger_require_live_signup_claim before insert on morphly_workspace.ledger
   for each row when (new.environment = 'live' and new.kind = 'grant')
   execute function morphly_workspace.require_live_signup_claim();
+-- Enable after deploying the signup flow that records claims.
+alter table morphly_workspace.ledger disable trigger ledger_require_live_signup_claim;

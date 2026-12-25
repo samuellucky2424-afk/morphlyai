@@ -468,6 +468,9 @@ function showError(message) {
 
 function applyWallet(data) {
   walletState = data;
+  const adjustment = el('wallet-referral-adjustment');
+  adjustment.hidden = !data.owed;
+  adjustment.textContent = data.owed ? number.format(data.owed) + ' credits from reversed referral rewards will be deducted from future credits.' : '';
   el('sidebar-balance').textContent = number.format(data.available) + ' credits';
   el('wallet-fill').style.width = Math.min(100, data.available / 80) + '%';
   const totals = el('wallet-totals');
@@ -480,6 +483,7 @@ function applyWallet(data) {
   const ledger = el('ledger');
   ledger.replaceChildren();
   const titles = { grant: liveMode ? 'Credit grant' : 'Demo credit grant', admin_grant: 'Credits granted',
+    referral_reward: 'Referral reward', referral_reversal: 'Referral reward reversed',
     reserve: 'Reserved', charge: 'Charged', refund: 'Returned', purchase: 'Purchased' };
   for (const entry of data.ledger) {
     const row = element('div', 'ledger-row');
@@ -866,7 +870,7 @@ function showAuth(nextMode) {
   const password = el('auth-password');
   const form = accountForms[nextMode];
   el('auth-title').textContent = form.title;
-  el('auth-detail').textContent = signup && liveMode ? 'Get 100 free credits with your new Morphly account.' : form.detail;
+  el('auth-detail').textContent = signup && liveMode ? 'Eligible new accounts receive 100 free credits.' : form.detail;
   el('auth-submit').textContent = form.submit;
   el('auth-switch-label').textContent = form.switchLabel || '';
   el('auth-switch').textContent = form.next;
@@ -1099,13 +1103,18 @@ el('menu-invite').addEventListener('click', async () => {
   const field = el('invite-url');
   const copy = el('copy-invite');
   const status = el('invite-status');
+  const description = el('invite-description');
+  description.textContent = 'Share your link with a friend.';
   field.value = liveMode ? '' : url.href;
   copy.disabled = liveMode;
   status.textContent = liveMode ? 'Getting your link…' : '';
   openAccountDialog('invite-dialog');
   if (!liveMode) return;
   try {
-    const { code } = await api('referrals/code');
+    const { code, rewardsEnabled } = await api('referrals/code');
+    if (rewardsEnabled) {
+      description.textContent = 'Earn 300 credits when a friend signs up through your link and completes their first eligible top-up. Reversed payments cancel the reward.';
+    }
     url.searchParams.set('ref', code);
     field.value = url.href;
     copy.disabled = false;
@@ -1142,7 +1151,7 @@ el('auth-google').addEventListener('click', async () => {
   setAuthBusy(true);
   setAuthError('');
   try {
-    const result = await api('auth/google', {});
+    const result = await api('auth/google', referral ? { referral } : {});
     location.assign(result.destination);
   } catch (error) {
     setAuthError(error.status ? error.message : 'Google sign-in could not start. Try again.');

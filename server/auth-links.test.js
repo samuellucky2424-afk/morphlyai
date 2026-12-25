@@ -20,8 +20,8 @@ function fixture(transport) {
   const links = createAuthLinks({
     authURL, origin, key: 'test-key', transport,
     rateLimit: async (_req, scope, email) => calls.push({ scope, email }),
-    startSession: async (_req, account) => {
-      calls.push({ loggedIn: account.id });
+    startSession: async (_req, account, referral) => {
+      calls.push({ loggedIn: account.id, ...(referral && { referral }) });
       return 'session=test; Path=/; Secure; HttpOnly; SameSite=Strict';
     },
     revokeSessions: async owner => calls.push({ revoked: owner }),
@@ -65,6 +65,17 @@ test('Google sign-in binds the verified callback to the browser and keeps provid
   assert.equal(completed.headers.get('location'), '/');
   assert.doesNotMatch(completed.headers.get('set-cookie'), /test\.access\.token/);
   assert.deepEqual(calls, [{ scope: 'google', email: undefined }, { loggedIn: user.id }]);
+});
+
+test('Google signup carries the invite through the same PKCE flow', async () => {
+  const referral = randomUUID();
+  const { calls, post, navigate } = fixture(async url =>
+    Response.json(url.pathname.endsWith('/settings') ? { external: { google: true } } : { user }));
+  const begin = await post('google', { referral });
+  const verifier = cookiePair(begin.headers.getSetCookie()[0]);
+  const completed = await navigate('google/callback?code=' + randomUUID(), verifier);
+  assert.equal(completed.headers.get('location'), '/');
+  assert.deepEqual(calls.at(-1), { loggedIn: user.id, referral });
 });
 
 test('password recovery uses a one-time provider code and revokes workspace sessions after the password change', async () => {

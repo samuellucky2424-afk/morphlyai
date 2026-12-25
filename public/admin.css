@@ -80,6 +80,11 @@ select, .button { min-height: 38px; padding: 7px 11px; color: var(--ink); backgr
 .panel-heading { min-height: 66px; display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 14px 16px; }
 .panel-heading p { margin-top: 3px; }
 .panel-heading select { max-width: 48%; }
+.gpu-budget { display: grid; gap: 8px; padding: 14px 16px; border-block: 1px solid var(--line); }
+.gpu-budget label { font-weight: 650; }
+.gpu-budget div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gpu-budget input { width: 130px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; font: inherit; }
+.gpu-budget p { margin: 0; font-size: 13px; color: var(--muted); }
 .text-link { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; color: var(--green); font-weight: 650; }
 .text-link:hover { text-decoration: underline; }
 #chart-wrap { position: relative; padding: 0 12px; min-height: 202px; }

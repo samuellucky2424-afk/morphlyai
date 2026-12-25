@@ -37,6 +37,7 @@
       <h2>Workspace and billing</h2>
       <p>Morphly stores information needed to run your workspace, including your account email, conversation history, saved memories, credit balances, usage, payment references, and feedback you submit. The workspace uses a session cookie to keep you signed in, and browser storage remembers choices such as your theme.</p>
       <p>Vercel hosts the workspace. Supabase handles authentication and workspace storage, and Resend delivers account emails. When you request an AI response, the configured inference provider processes your prompt and relevant context. Web Research sends a search query to the configured search provider. When you buy credits, Bachs collects payment details in its hosted checkout and reports the payment status to Morphly.</p>
+      <p>Morphly uses protected identifiers derived from network and account information to limit signup abuse. For referral rewards, Morphly stores a protected identifier derived from payment-source information supplied by Bachs to prevent repeat or self-referrals. Morphly stores the derived identifier in place of raw payment instrument details.</p>
     </section>
     <section class="section">
       <h2>Manage your information</h2>

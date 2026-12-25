@@ -22,7 +22,11 @@ The RunPod report reads actual billed charges for `RUNPOD_ENDPOINT_ID`. Set the 
 
 After applying the admin credit grants migration, use **Users → Grant credits** to add whole credits to a user's live wallet. The credit ledger records the administrator, amount, and reason. Grants do not count toward purchases or revenue.
 
-Set `MORPHLY_LIVE=1` after applying the live wallet migration. In this mode, signing in is required and new accounts start with an empty live wallet. A one-time `MORPHLY_LIVE_TEST_CREDITS` allocation is available only to `MORPHLY_TESTER_USER_ID`. The local and sandbox balances are separate. Set `MORPHLY_ACTIVATION_CREDITS` to the number of live credits held when the user clicks **Start model**. The full hold settles only after the configured model returns a readiness reply. A confirmed model run refreshes the 15-minute idle countdown.
+Set `MORPHLY_LIVE=1` after applying the live wallet and growth safeguards migrations. Eligible verified accounts receive 100 credits once. The local and sandbox balances are separate. Set `MORPHLY_ACTIVATION_CREDITS` to the number of live credits held when the user clicks **Start model**. The full hold settles only after the configured model returns a readiness reply. A confirmed model run refreshes the 15-minute idle countdown.
+
+**Admin → RunPod costs** sets the rolling daily GPU admission limit, which starts at $10. The reservation uses the Morphly L4 ceiling of $0.75 per hour, a 14-minute job TTL, 15 minutes of idle time, and one minute of margin. Update the reservation cost before changing those endpoint settings. The limit covers jobs submitted through Morphly. RunPod storage and jobs submitted directly through RunPod are billed separately.
+
+Configure the live Bachs webhook to send `collection.succeeded`, `refund.succeeded`, `dispute.created`, `dispute.updated`, and `dispute.lost`, then enable `referral_rewards_enabled` in the private growth settings. The first qualifying live purchase awards the inviter 300 credits once when Bachs provides a verifiable payment source. A reported refund or actual dispute reverses the reward.
 
 Live Chat, Deep Reasoning and Build use the configured Runpod worker. Build returns a structured single-page site or chart rendered with an isolated preview. Web Research uses Brave when configured. Templates fill the same live composer. Runpod replies have a fixed per-request charge defined in `public/modes.js`. Deep Reasoning returns the final answer and records numeric timing and token totals in worker logs.
 

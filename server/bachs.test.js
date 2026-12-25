@@ -60,6 +60,14 @@ test('accepts only verified matching successful collections with a charge and ch
     processing_fee: '0.65', processing_fee_currency: 'USD' };
   assert.equal(bachs.readPayment(...sign({ ...event, data: card })).amountMinor, 500);
   assert.equal(bachs.readPayment(...sign({ ...event, data: { ...card, fee_bearer: 'merchant' } })).amountMinor, 565);
+  const paidByCard = { ...card, payment_method_details: { type: 'card', card: { fingerprint: 'test/instrument==' } } };
+  assert.equal(bachs.readPayment(...sign({ ...event, data: paidByCard })).payer, 'card:test/instrument==');
+  const paidByBank = { ...event.data, payment_method_details: { type: 'bank_transfer', bank_transfer: {
+    sender_bank_code: '999', sender_account_number: '0000000001',
+  } } };
+  assert.equal(bachs.readPayment(...sign({ ...event, data: paidByBank })).payer, 'bank:999:0000000001');
+  assert.equal(bachs.readPayment(...sign({ ...event, type: 'refund.succeeded' })).reversal, true);
+  assert.equal(bachs.readPayment(...sign({ ...event, type: 'dispute.created', data: { charge_id: 'ch_test', inquiry: true } })), null);
   assert.throws(() => bachs.readPayment(...sign({ ...event, data: { ...card, processing_fee_currency: 'NGN' } })), /processing fee/);
   assert.throws(() => bachs.readPayment(...sign({ ...event, data: { ...card, processing_fee: '5.65' } })), /processing fee/);
 });

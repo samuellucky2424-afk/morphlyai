@@ -1,6 +1,7 @@
 import { artifactThemes } from '../public/artifact.js';
 
 const modelId = 'huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF';
+export const runpodJobTtlMs = 840000;
 export const retiredImageEndpoint = 'black-forest-labs-flux-1-schnell';
 const id = /^[A-Za-z0-9_-]{2,150}$/;
 const rejectedSubmissionStatuses = new Set([400, 401, 402, 403, 404, 405, 410, 413, 415, 422, 429]);
@@ -187,7 +188,7 @@ export function createInference({ key, endpoint, model = modelId, searchKey, tra
       const result = await runpod('/run', {
         input: { messages, deep_reasoning: mode === 'reason', ...(fastChat ? { fast_chat: true } : {}) },
         // The first job on a worker includes the model copy and load.
-        policy: { executionTimeout: 690000, ttl: 840000 },
+        policy: { executionTimeout: 690000, ttl: runpodJobTtlMs },
       });
       if (!id.test(result.id || '')) throw new Error('Runpod did not return a job ID.');
       return result.id;
@@ -198,7 +199,7 @@ export function createInference({ key, endpoint, model = modelId, searchKey, tra
           { role: 'system', content: 'Return the single word READY.' },
           { role: 'user', content: 'Confirm that the model is ready.' },
         ], deep_reasoning: false },
-        policy: { executionTimeout: 690000, ttl: 840000 },
+        policy: { executionTimeout: 690000, ttl: runpodJobTtlMs },
       });
       if (!id.test(result.id || '')) throw new Error('Runpod did not return a job ID.');
       return result.id;

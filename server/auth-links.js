@@ -71,7 +71,8 @@ export function createAuthLinks({ origin, authURL, key, transport, rateLimit, st
   return async function authLinks(request, route, url) {
     if (!origin || url.origin !== origin) throw new PreviewError(404, 'Open the main Morphly site to use this option.');
     if (route === 'auth/google' && request.method === 'POST') {
-      await requestJson(request, 256);
+      const body = await requestJson(request, 256);
+      const referral = typeof body?.referral === 'string' && uuid.test(body.referral) ? body.referral : '';
       await rateLimit(request, 'google');
       const settings = await call('settings', 'GET');
       if (!settings.ok || (await settings.json()).external?.google !== true) {
@@ -82,11 +83,13 @@ export function createAuthLinks({ origin, authURL, key, transport, rateLimit, st
       destination.search = new URLSearchParams({
         provider: 'google', redirect_to: origin + '/api/auth/google/callback', ...challenge(verifier),
       });
-      return send({ destination: destination.href }, 200, { 'Set-Cookie': flowCookie('google', verifier, 600) });
+      return send({ destination: destination.href }, 200, {
+        'Set-Cookie': flowCookie('google', referral ? verifier + '.' + referral : verifier, 600),
+      });
     }
     if (route === 'auth/google/callback' && request.method === 'GET') {
       const clear = flowCookie('google', '', 0);
-      const verifier = authCookie(request, names.google);
+      const [verifier, referral] = (authCookie(request, names.google) || '').split('.');
       const code = url.searchParams.get('code');
       if (!verifierPattern.test(verifier || '') || !uuid.test(code || '')) return redirect('/?auth=google-failed', [clear]);
       const result = await exchange(code, verifier).catch(() => null);
@@ -94,7 +97,7 @@ export function createAuthLinks({ origin, authURL, key, transport, rateLimit, st
       if (!Array.isArray(identities) || !identities.some(identity => identity?.provider === 'google')) {
         return redirect('/?auth=google-failed', [clear]);
       }
-      const session = await startSession(request, result.user);
+      const session = await startSession(request, result.user, uuid.test(referral || '') ? referral : undefined);
       return redirect('/', [clear, session]);
     }
     if (route === 'auth/forgot' && request.method === 'POST') {

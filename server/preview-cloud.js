@@ -8,9 +8,9 @@ import { createPayments, sandboxBachsEnv } from './payments.js';
 import { requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
 import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
 import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
+import { claimSignupBonus, manageRunpodBudget, privateKey, promoEmail, requestNetwork } from './growth.js';
 
 const initialCredits = 8000;
-const signupBonusCredits = 100;
 const idleMinutes = 15;
 const cookieName = '__Host-morphly-preview';
 const tokenPattern = /^[a-f0-9]{64}$/;
@@ -69,9 +69,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   const hosted = live && env.MORPHLY_TEXT_PROVIDER === 'experiential';
   let experiential = hosted && env.EXPLABS_API_KEY ? createExperiential({ key: env.EXPLABS_API_KEY, transport }) : null;
   const activationCost = Number(env.MORPHLY_ACTIVATION_CREDITS);
-  const liveGrant = Number(env.MORPHLY_LIVE_TEST_CREDITS || 0);
-  if (live && (!Number.isSafeInteger(activationCost) || activationCost <= 0 || activationCost > 10000 ||
-      !Number.isSafeInteger(liveGrant) || liveGrant < 0 || liveGrant > 10000)) {
+  if (live && (!Number.isSafeInteger(activationCost) || activationCost <= 0 || activationCost > 10000)) {
     throw new Error('Invalid live credit configuration.');
   }
   const paidLimit = env.MORPHLY_RUNPOD_TEST_LIMIT === 'unlimited'
@@ -104,7 +102,15 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       return work(sql);
     });
   }
-  const payments = createPayments({ env, environment, database, transport });
+  async function abuseSecret(sql) {
+    const [row] = await sql`select identity_key from morphly_workspace.growth_secrets where singleton`;
+    return row.identity_key;
+  }
+  async function referralRewardsEnabled(sql) {
+    const [row] = await sql`select referral_rewards_enabled from morphly_workspace.growth_secrets where singleton`;
+    return row.referral_rewards_enabled;
+  }
+  const payments = createPayments({ env, environment, database, transport, abuseSecret });
   const sandboxPayments = live
     ? createPayments({ env: sandboxBachsEnv(env), environment: 'sandbox', database, transport })
     : payments;
@@ -112,7 +118,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     (live && payments.enabled && env.MORPHLY_LIVE_USERS === '1')));
 
   async function ensureWallet(sql, owner) {
-    const credits = live ? Math.max(signupBonusCredits, owner === tester ? liveGrant : 0) : initialCredits;
+    const credits = live ? 0 : initialCredits;
     await sql`
       with new_wallet as (
         insert into morphly_workspace.wallets (owner_id, environment, available)
@@ -121,14 +127,14 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         returning owner_id, environment, available
       )
       insert into morphly_workspace.ledger (owner_id, environment, kind, credits, available_delta)
-      select owner_id, environment, 'grant', available, available from new_wallet
+      select owner_id, environment, 'grant', available, available from new_wallet where available > 0
     `;
   }
 
   async function walletSnapshot(owner) {
     return database(async sql => {
       const [balance] = await sql`
-        select available,
+        select greatest(available - referral_debit, 0) as available, greatest(referral_debit - available, 0) as owed,
           (select coalesce(sum(reserved),0) from morphly_workspace.runs
             where owner_id = ${owner} and environment = ${environment} and status in ('reserved','dispatching','submitted','unknown')) as reserved,
           (select coalesce(sum(credits),0) from morphly_workspace.ledger
@@ -142,7 +148,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         where ledger.owner_id = ${owner} and ledger.environment = ${environment} order by ledger.id desc limit 50
       `;
       return {
-        available: Number(balance.available), reserved: Number(balance.reserved), spent: Number(balance.spent),
+        available: Number(balance.available), owed: Number(balance.owed), reserved: Number(balance.reserved), spent: Number(balance.spent),
         ledger: ledger.map(item => ({ ...item, credits: Number(item.credits), delta: Number(item.delta) })),
       };
     });
@@ -187,15 +193,16 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return account || null;
   }
 
-  async function rateLimit(request, scope, email, maximum = 12) {
-    const address = request.headers.get('x-vercel-forwarded-for')?.slice(0, 128) || 'unavailable';
-    const buckets = [toHash(scope + ':ip:' + address)];
-    if (email) buckets.push(toHash(scope + ':email:' + email));
+  async function rateLimit(request, scope, email, maximum = 12, seconds = 300) {
     const allowed = await database(async sql => {
+      const key = await abuseSecret(sql);
+      const buckets = [scope === 'signup-global' ? privateKey(key, scope, 'all')
+        : privateKey(key, scope + ':network', requestNetwork(request) || 'unavailable')];
+      if (email) buckets.push(privateKey(key, scope + ':email', promoEmail(email)));
       const [limit] = await sql`
         with hits as (
           insert into morphly_workspace.preview_auth_limits as limits(bucket, attempts, expires_at)
-          select bucket, 1, now() + interval '5 minutes' from unnest(${buckets}::text[]) bucket order by bucket
+          select bucket, 1, now() + (${seconds} * interval '1 second') from unnest(${buckets}::text[]) bucket order by bucket
           on conflict (bucket) do update set
             attempts = case when limits.expires_at > now() then least(limits.attempts + 1, 100) else 1 end,
             expires_at = case when limits.expires_at > now() then limits.expires_at else excluded.expires_at end
@@ -205,14 +212,23 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       `;
       return limit.allowed;
     });
-    if (!allowed) throw new PreviewError(429, 'Too many attempts. Try again in a few minutes.');
+    if (!allowed) throw new PreviewError(429, seconds > 300
+      ? 'The signup limit was reached. Try again later.'
+      : 'Too many attempts. Try again in a few minutes.');
   }
 
-  async function startSession(request, user) {
+  async function startSession(request, user, referral) {
     const previous = sessionToken(request);
     const token = randomBytes(32).toString('hex');
     await database(async sql => {
       await ensureWallet(sql, user.id);
+      if (live) {
+        const email = normalizedEmail(user.email);
+        if (Date.parse(user.created_at) > Date.now() - 7 * 86_400_000) {
+          await claimSignupBonus(sql, user.id, email, requestNetwork(request), await abuseSecret(sql));
+        }
+        if (referral) await recordReferral(sql, referral, user.id, email);
+      }
       if (tokenPattern.test(previous || '')) await sql`
         delete from morphly_workspace.preview_sessions where token_hash = ${toHash(previous)}
       `;
@@ -246,7 +262,13 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (!email || typeof password !== 'string' || !password || password.length > 128 || (signup && !name)) {
       throw new PreviewError(400, signup ? 'Enter your name and a valid email address.' : 'Enter your email and password.');
     }
-    await rateLimit(request, 'credentials', email);
+    if (signup) {
+      await rateLimit(request, 'signup', email, 5);
+      await rateLimit(request, 'signup-daily', null, 15, 86400);
+      await rateLimit(request, 'signup-global', null, 50, 3600);
+    } else {
+      await rateLimit(request, 'credentials', email);
+    }
     const url = new URL(signup ? '/auth/v1/signup' : '/auth/v1/token?grant_type=password', authURL);
     if (signup) url.searchParams.set('redirect_to', origin);
     const response = await transport(url, {
@@ -411,7 +433,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       } else if (paid && paidLimit !== null && counts.gpu >= paidLimit) {
         throw new PreviewError(429, 'The Runpod preview test limit has been reached.');
       }
-      const [wallet] = await sql`select available from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment}`;
+      const [wallet] = await sql`
+        select greatest(available - referral_debit, 0) as available
+        from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment}
+      `;
       if (!wallet || Number(wallet.available) < credits) throw new PreviewError(402, 'There are not enough credits.');
       if (!activation) {
         await sql`
@@ -426,7 +451,12 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           ${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, ${provider},
           ${endpoint}, ${hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
         ) as id
-      `;
+      `.catch(error => {
+        if (error.code === 'P0002' && error.message === 'RunPod daily budget reached') {
+          throw new PreviewError(429, 'Morphly reached its daily GPU budget. Try again later.');
+        }
+        throw error;
+      });
       if (activation) await sql`update morphly_workspace.runs set purpose = 'activation' where id = ${id}`;
       else await sql`
         insert into morphly_workspace.run_history(owner_id, thread_id, run_id, environment, prompt, attachment_name)
@@ -732,6 +762,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
               and has_table_privilege(current_user, 'morphly_workspace.preview_sessions', 'INSERT')
               and has_table_privilege(current_user, 'morphly_workspace.run_history', 'INSERT')
               and (not ${live} or to_regclass('morphly_workspace.morphly_live_activity') is not null)
+              and to_regclass('morphly_workspace.growth_secrets') is not null
+              and to_regclass('morphly_workspace.runpod_budget') is not null
               and (not ${hosted} or to_regclass('morphly_workspace.morphly_experiential_rate') is not null) as ready
           `;
           return roles?.ready;
@@ -771,6 +803,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         throw new PreviewError(409, 'Your session changed. Reload Morphly.');
       }
       if (route.startsWith('admin/')) {
+        if (live && route === 'admin/gpu-budget' && ['GET', 'POST'].includes(request.method)) {
+          if (!await database(sql => isAdmin(sql, account.id))) throw new PreviewError(403, 'Admin access is required.');
+          return manageRunpodBudget(request, account.id, database);
+        }
         if (live && route === 'admin/grant' && request.method === 'POST') {
           return grantWalletCredits(request, account.id, database, ensureWallet);
         }
@@ -778,7 +814,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         return adminReport({ route, params: url.searchParams, owner: account.id, database, env, transport });
       }
       if (live && route === 'referrals/code' && request.method === 'GET') {
-        return send({ code: await database(sql => inviteCode(sql, account.id)) });
+        return send(await database(async sql => ({
+          code: await inviteCode(sql, account.id),
+          rewardsEnabled: await referralRewardsEnabled(sql),
+        })));
       }
       if (live && route === 'feedback' && request.method === 'POST') return saveFeedback(request, account.id, database);
       if (route === 'session' && request.method === 'GET') {

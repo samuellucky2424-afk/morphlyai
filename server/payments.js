@@ -1,6 +1,7 @@
 import { BachsCheckoutError, createBachs } from './bachs.js';
 import { PreviewError, requestBytes, requestJson, send, uuid } from './preview-http.js';
 import { quoteTopUp, topUpCreditStops } from '../public/credits.js';
+import { privateKey } from './growth.js';
 
 export function sandboxBachsEnv(env) {
   return {
@@ -12,7 +13,7 @@ export function sandboxBachsEnv(env) {
   };
 }
 
-export function createPayments({ env, environment, database, transport }) {
+export function createPayments({ env, environment, database, transport, abuseSecret }) {
   const fixedAmountMinor = Number(env.BACHS_PACK_NGN_KOBO);
   const fixedCredits = Number(env.BACHS_PACK_CREDITS);
   const fixedPack = Number.isSafeInteger(fixedAmountMinor) && fixedAmountMinor > 0 &&
@@ -104,12 +105,29 @@ export function createPayments({ env, environment, database, transport }) {
       try { payment = bachs.readPayment(raw, request.headers.get('x-bachs-signature-v2')); }
       catch { throw new PreviewError(400, 'Webhook verification failed.'); }
       if (!payment) return send({ received: true });
-      const [result] = await database(sql => sql`
-        select morphly_workspace.credit_checkout(
-          ${payment.environment}, ${payment.checkoutId}, ${payment.chargeId},
-          ${payment.eventId}, ${payment.amountMinor}, ${payment.currency}
-        ) as outcome
-      `);
+      if (payment.reversal && environment !== 'live') return send({ received: true });
+      const result = await database(async sql => {
+        const payerKey = environment === 'live' && payment.payer && abuseSecret
+          ? privateKey(await abuseSecret(sql), 'payment-source', payment.payer) : null;
+        if (environment === 'live') {
+          await sql`select pg_advisory_xact_lock(hashtextextended(${'bachs-charge:' + payment.chargeId}, 0))`;
+          if (payerKey) await sql`select pg_advisory_xact_lock(hashtextextended(${'bachs-payer:' + payerKey}, 0))`;
+        }
+        if (payment.reversal) {
+          await sql`select morphly_workspace.reverse_referral(${payment.chargeId}, ${payment.eventId})`;
+          return { outcome: 'reversed' };
+        }
+        const [checkout] = await sql`
+          select morphly_workspace.credit_checkout(
+            ${payment.environment}, ${payment.checkoutId}, ${payment.chargeId},
+            ${payment.eventId}, ${payment.amountMinor}, ${payment.currency}
+          ) as outcome
+        `;
+        if (checkout.outcome === 'credited' && payerKey) {
+          await sql`select morphly_workspace.reward_referral(${payment.chargeId}, ${payerKey})`;
+        }
+        return checkout;
+      });
       if (result.outcome === 'missing') throw new PreviewError(503, 'Payment order is not available yet.');
       if (result.outcome === 'mismatch') throw new PreviewError(422, 'Payment does not match the stored order.');
       return send({ received: true });

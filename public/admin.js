@@ -25,7 +25,8 @@ const sections = {
   referrals: ['Referrals', 'See who invited each new user and whether that user purchased credits.'],
   feedback: ['Feedback', 'Read messages submitted from the workspace.'],
 };
-const kinds = { charge: 'Spent', release: 'Returned', purchase: 'Purchased', grant: 'Granted', admin_grant: 'Admin grant' };
+const kinds = { charge: 'Spent', release: 'Returned', purchase: 'Purchased', grant: 'Granted', admin_grant: 'Admin grant',
+  referral_reward: 'Referral reward', referral_reversal: 'Referral reversal' };
 const modes = { chat: 'Chat', reason: 'Deep Reasoning', build: 'Build', research: 'Web Research', image: 'Saved image run' };
 const categories = { bug: 'Bug report', idea: 'Feature idea', billing: 'Billing', other: 'Other' };
 const trendLabels = { USD: 'Revenue (USD)', NGN: 'Revenue (NGN)', signups: 'New sign-ups', charge: 'Credits used', release: 'Credits returned' };
@@ -69,6 +70,49 @@ async function request(route, params, signal) {
   const response = await fetch('/api/admin/' + route + '?' + query, { signal, cache: 'no-store' });
   if (!response.ok) throw Object.assign(new Error('Report unavailable'), { status: response.status });
   return response.json();
+}
+
+function renderGpuBudget(budget) {
+  el('gpu-budget-limit').value = (budget.limitCents / 100).toFixed(2);
+  el('gpu-budget-limit').disabled = false;
+  el('gpu-budget-save').disabled = false;
+  el('gpu-budget-usage').textContent = money(budget.reservedMicros / 1e6, 'USD') +
+    ' reserved in the rolling daily window. Each job reserves up to ' + money(budget.perJobMicros / 1e6, 'USD', 3) +
+    '. Set $0 to pause new jobs.';
+}
+
+async function loadGpuBudget(signal) {
+  try {
+    const budget = await request('gpu-budget', {}, signal);
+    if (!signal.aborted) renderGpuBudget(budget);
+  } catch {
+    if (!signal.aborted) el('gpu-budget-usage').textContent = 'Could not load the spending limit. Refresh to try again.';
+  }
+}
+
+async function saveGpuBudget(event) {
+  event.preventDefault();
+  const field = el('gpu-budget-limit');
+  const save = el('gpu-budget-save');
+  const status = el('gpu-budget-status');
+  const limitCents = Math.round(field.valueAsNumber * 100);
+  field.disabled = true;
+  save.disabled = true;
+  status.textContent = 'Saving…';
+  try {
+    const response = await fetch('/api/admin/gpu-budget', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limitCents }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+    renderGpuBudget(result);
+    status.textContent = 'Daily GPU limit saved.';
+  } catch (error) {
+    if (!accessError(error)) status.textContent = error.status ? error.message : 'Could not save the spending limit.';
+  } finally {
+    field.disabled = false;
+    save.disabled = false;
+  }
 }
 
 function gate(title, detail, status) {
@@ -209,9 +253,11 @@ const recordViews = {
   },
   referrals: {
     title: 'Attributed sign-ups', detail: 'Recorded when a new user signs up through an invite link',
-    columns: ['Invited by', 'New user', 'Email', 'Top-up', 'Signed up'],
+    columns: ['Invited by', 'New user', 'Email', 'Top-up', 'Reward', 'Signed up'],
     row: r => [r.inviter, r.invited, badge(r.confirmed ? 'Verified' : 'Pending', r.confirmed ? 'good' : ''),
-      badge(r.purchased ? 'Purchased' : 'None', r.purchased ? 'good' : ''), date.format(new Date(r.createdAt))],
+      badge(r.purchased ? 'Purchased' : 'None', r.purchased ? 'good' : ''),
+      badge(r.reversedAt ? 'Reversed' : r.rewardedAt ? '300 credits' : r.purchased ? 'Ineligible' : 'Pending',
+        r.rewardedAt && !r.reversedAt ? 'good' : ''), date.format(new Date(r.createdAt))],
   },
   feedback: {
     title: 'Feedback inbox', detail: 'Messages sent directly from Morphly', columns: ['User', 'Category', 'Message', 'Received'],
@@ -415,6 +461,7 @@ async function refresh(preservePage) {
     renderOverview();
     renderSelection();
     void fetchRecords();
+    void loadGpuBudget(controller.signal);
     billing = await request('billing', {}, controller.signal);
     if (controller.signal.aborted) return;
   } catch (error) {
@@ -459,6 +506,7 @@ el('gate-retry').addEventListener('click', refresh);
 el('trend-metric').addEventListener('change', updateChart);
 el('users-filter').addEventListener('change', () => { page = 1; void fetchRecords(); });
 el('credit-grant-form').addEventListener('submit', submitCreditGrant);
+el('gpu-budget-form').addEventListener('submit', saveGpuBudget);
 el('credit-grant-cancel').addEventListener('click', () => el('credit-grant').close());
 el('credit-grant').addEventListener('cancel', event => { if (savingGrant) event.preventDefault(); });
 el('prev-page').addEventListener('click', () => { page--; void fetchRecords(); });

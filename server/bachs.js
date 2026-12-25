@@ -20,6 +20,17 @@ function validId(value) {
   return typeof value === 'string' && idPattern.test(value);
 }
 
+function payerFingerprint(payment) {
+  const details = payment.payment_method_details;
+  const fingerprint = details?.card?.fingerprint;
+  if (details?.type === 'card' && typeof fingerprint === 'string' && /^[!-~]{1,140}$/.test(fingerprint)) return 'card:' + fingerprint;
+  if (details?.type !== 'bank_transfer') return null;
+  const { sender_bank_code: bank, sender_account_number: account } = details.bank_transfer ?? {};
+  if (typeof bank !== 'string' || !/^\d{3,8}$/.test(bank) ||
+      typeof account !== 'string' || !/^\d{8,24}$/.test(account)) return null;
+  return 'bank:' + bank + ':' + account;
+}
+
 function decimalAmount(minor) {
   if (!Number.isSafeInteger(minor) || minor <= 0) throw new TypeError('Invalid credit order amount.');
   return Math.floor(minor / 100) + '.' + String(minor % 100).padStart(2, '0');
@@ -99,6 +110,12 @@ export function createBachs({ apiKey, webhookSecret, organizationId, appOrigin, 
       if (!verifiedBody(rawBody, signatureHeader, webhookSecret, now)) throw new Error('Invalid Bachs webhook signature.');
       const event = JSON.parse(rawBody.toString('utf8'));
       if (event?.organization_id !== organizationId) throw new Error('Bachs webhook organization mismatch.');
+      if (['refund.succeeded', 'dispute.lost'].includes(event.type) ||
+          event.type === 'dispute.created' && event.data?.inquiry === false && event.data.status !== 'won' ||
+          event.type === 'dispute.updated' && event.data?.inquiry === false && ['needs_response', 'under_review', 'lost'].includes(event.data.status)) {
+        if (!validId(event.id) || !validId(event.data?.charge_id)) return null;
+        return { environment, eventId: event.id, chargeId: event.data.charge_id, reversal: true };
+      }
       if (event.type !== 'collection.succeeded') return null;
       const payment = event.data;
       if (!validId(event.id) || !validId(payment?.checkout_id) || !validId(payment.charge_id) ||
@@ -110,9 +127,11 @@ export function createBachs({ apiKey, webhookSecret, organizationId, appOrigin, 
       if (fee === null || fee >= amount || (customerFee && payment.processing_fee_currency !== payment.currency)) {
         throw new Error('Invalid Bachs processing fee.');
       }
+      const payer = payerFingerprint(payment);
       return {
         environment, eventId: event.id, checkoutId: payment.checkout_id,
         chargeId: payment.charge_id, currency: payment.currency, amountMinor: amount - fee,
+        ...(payer && { payer }),
       };
     },
   };

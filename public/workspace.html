@@ -148,6 +148,7 @@
       <form method="dialog"><button class="icon-button" aria-label="Close wallet" data-icon="close"></button></form>
     </div>
     <div class="wallet-totals" id="wallet-totals"></div>
+    <p id="wallet-referral-adjustment" class="auth-hint" hidden></p>
     <section class="topup-panel" id="topup-panel" aria-labelledby="topup-title" hidden>
       <h3 id="topup-title">Add credits</h3>
       <div class="topup-header">
@@ -269,7 +270,7 @@
   </dialog>
   <dialog id="invite-dialog" class="dialog auth-dialog" aria-labelledby="invite-title">
     <div class="dialog-heading">
-      <div><h2 id="invite-title">Invite a friend</h2><p>Share your link so Morphly can attribute new sign-ups to your invitation.</p></div>
+      <div><h2 id="invite-title">Invite a friend</h2><p id="invite-description">Share your link with a friend.</p></div>
       <form method="dialog"><button class="icon-button" aria-label="Close invite" data-icon="close"></button></form>
     </div>
     <div class="auth-form"><label for="invite-url">Workspace link</label><input type="url" id="invite-url" readonly>

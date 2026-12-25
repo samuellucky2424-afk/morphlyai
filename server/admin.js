@@ -63,7 +63,12 @@ export async function recordReferral(sql, code, newUser, email) {
     select p.id, i.owner_id
     from morphly_workspace.invite_codes i
     join morphly_workspace.admin_people p on p.id = ${newUser} and lower(p.email) = ${email}
-    where i.code = ${code} and i.owner_id <> p.id and p.created_at >= now() - interval '5 minutes'
+    join morphly_workspace.admin_people inviter on inviter.id = i.owner_id
+    where i.code = ${code} and inviter.email_confirmed_at is not null and inviter.created_at < p.created_at
+      and p.created_at >= now() - interval '5 minutes'
+      and morphly_workspace.promo_identity(inviter.email) <> morphly_workspace.promo_identity(p.email)
+      and not exists (
+        select 1 from morphly_workspace.credit_orders o where o.owner_id = p.id and o.environment = 'live')
     on conflict do nothing
   `;
 }
@@ -101,7 +106,8 @@ async function overview(sql, start) {
       (select count(*) from morphly_workspace.admin_people) as users,
       (select count(*) from morphly_workspace.admin_people where created_at >= ${start}) as signups,
       (select count(*) from morphly_workspace.admin_people where created_at >= ${start} and email_confirmed_at is not null) as confirmed,
-      (select coalesce(sum(available), 0) from morphly_workspace.wallets where environment = 'live') as available,
+      (select coalesce(sum(greatest(available - referral_debit, 0)), 0)
+        from morphly_workspace.wallets where environment = 'live') as available,
       (select coalesce(sum(reserved), 0) from morphly_workspace.runs
         where environment = 'live' and status in ('reserved', 'dispatching', 'submitted', 'unknown')) as reserved,
       (select coalesce(sum(credits), 0) from morphly_workspace.ledger
@@ -151,7 +157,9 @@ async function records(sql, tab, start, page, allUsers) {
     left join morphly_workspace.runs r on r.id = l.run_id
     left join morphly_workspace.admin_credit_grants g on g.id = l.admin_grant_id
     left join morphly_workspace.admin_people actor on actor.id = g.actor_id
-    where l.environment = 'live' and l.kind in ('purchase', 'charge', 'release', 'grant', 'admin_grant') and l.created_at >= ${start}
+    where l.environment = 'live' and l.kind in (
+      'purchase', 'charge', 'release', 'grant', 'admin_grant', 'referral_reward', 'referral_reversal')
+      and l.created_at >= ${start}
     order by l.created_at desc, l.id desc limit ${limit} offset ${offset}
   `;
   if (tab === 'users') return sql`
@@ -162,7 +170,7 @@ async function records(sql, tab, start, page, allUsers) {
       order by created_at desc, id desc limit ${limit} offset ${offset}
     )
     select p.id, p.email, p.created_at as "createdAt", p.email_confirmed_at is not null as confirmed,
-      coalesce(w.available, 0) as available, coalesce(l.spent, 0) as spent,
+      greatest(w.available - w.referral_debit, 0) as available, coalesce(l.spent, 0) as spent,
       coalesce(l.returned, 0) as returned, coalesce(l.purchased, 0) as purchased, coalesce(l.granted, 0) as granted
     from selected p
     left join morphly_workspace.wallets w on w.owner_id = p.id and w.environment = 'live'
@@ -170,21 +178,24 @@ async function records(sql, tab, start, page, allUsers) {
       select sum(credits) filter (where kind = 'charge') as spent,
         sum(credits) filter (where kind = 'release') as returned,
         sum(credits) filter (where kind = 'purchase') as purchased,
-        sum(credits) filter (where kind = 'admin_grant') as granted
+        sum(case kind when 'referral_reversal' then -credits else credits end)
+          filter (where kind in ('admin_grant','grant','referral_reward','referral_reversal')) as granted
       from morphly_workspace.ledger
       where owner_id = p.id and environment = 'live' and created_at >= ${start}
-        and kind in ('charge', 'release', 'purchase', 'admin_grant')
+        and kind in ('charge', 'release', 'purchase', 'admin_grant','grant','referral_reward','referral_reversal')
     ) l on true
     order by p.created_at desc, p.id desc
   `;
   if (tab === 'referrals') return sql`
     select r.invited_id as id, inviter.email as inviter, invited.email as invited,
       invited.email_confirmed_at is not null as confirmed, r.created_at as "createdAt",
+      reward.credited_at as "rewardedAt", reward.reversed_at as "reversedAt",
       exists (select 1 from morphly_workspace.credit_orders o
         where o.owner_id = r.invited_id and o.environment = 'live' and o.paid_at is not null) as purchased
     from morphly_workspace.referrals r
     join morphly_workspace.admin_people inviter on inviter.id = r.inviter_id
     join morphly_workspace.admin_people invited on invited.id = r.invited_id
+    left join morphly_workspace.referral_rewards reward on reward.invited_id = r.invited_id
     where r.created_at >= ${start} order by r.created_at desc, r.invited_id desc limit ${limit} offset ${offset}
   `;
   if (tab === 'feedback') return sql`

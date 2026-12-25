@@ -67,6 +67,15 @@
           <header class="panel-heading"><div><h2 id="runpod-title">Billed endpoint costs</h2><p id="runpod-note"></p></div>
             <a class="text-link" href="https://console.runpod.io/user/billing" target="_blank" rel="noopener noreferrer">Open RunPod <span aria-hidden="true">↗</span></a>
           </header>
+          <form id="gpu-budget-form" class="gpu-budget">
+            <label for="gpu-budget-limit">Daily GPU limit (USD)</label>
+            <div>
+              <input id="gpu-budget-limit" type="number" min="0" max="1000" step="0.01" inputmode="decimal" required disabled>
+              <button class="button" id="gpu-budget-save" disabled>Save limit</button>
+            </div>
+            <p id="gpu-budget-usage">Loading the spending limit…</p>
+            <p id="gpu-budget-status" class="grant-status" role="status"></p>
+          </form>
           <div id="runpod-body" class="table-wrap"></div>
         </section>
         <section id="records" class="panel" aria-labelledby="records-heading">

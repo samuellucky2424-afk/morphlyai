@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "Morphly",
+  "short_name": "Morphly",
+  "description": "AI chat, web research with sources, and a website builder.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f9f8f4",
+  "theme_color": "#f9f8f4",
+  "icons": [
+    { "src": "/morphly-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/morphly-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -352,6 +352,9 @@ button { border: 0; background: transparent; }
   .model-badge { font-size: 13px; padding: 6px 11px; gap: 8px; }
   .topbar-actions { gap: 5px; }
   .auth-actions { gap: 2px; }
+  .topbar .auth-primary, .topbar .auth-link, .account-menu button { min-height: 44px; }
+  .topbar .menu-toggle, .topbar .account-button, .composer .send { min-width: 44px; min-height: 44px; }
+  .dialog input, .dialog select, .dialog textarea, .composer textarea { font-size: 16px; }
   .status-dot { width: 7px; height: 7px; }
   .workspace.is-build { grid-template-columns: minmax(0, 1fr); }
   .workspace.is-build .preview { display: none; }
@@ -366,7 +369,7 @@ button { border: 0; background: transparent; }
   .workspace.is-home .composer-wrap { margin-top: clamp(27px, 8.8vw, 43px); max-width: 520px; }
   .workspace.is-home .composer { padding: 18px 17px 12px; border-radius: 31px; }
   .workspace.is-home .composer textarea { min-height: 61px; font-size: 18px; }
-  .workspace.is-home .send { width: 41px; height: 41px; font-size: 20px; }
+  .workspace.is-home .send { width: 44px; height: 44px; font-size: 20px; }
   .workspace.is-home .attach { width: 38px; height: 38px; font-size: 18px; }
   .mode-pills { max-width: min(100%, 415px); margin: 17px auto 0; gap: 8px; flex-direction: column; align-items: center; }
   .pill-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }

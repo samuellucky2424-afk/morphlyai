@@ -5,8 +5,9 @@ import { features } from './pages.mjs';
 import { topUpCreditStops } from '../public/credits.js';
 import { modes } from '../public/modes.js';
 
-const origin = 'https://morphly-ai-demo.vercel.app';
-const workspace = 'https://morphly-ai-demo-lus-projects-b2662b64.vercel.app/';
+const origin = 'https://ai.morphly.fun';
+const homePath = '/welcome';
+const workspace = '/';
 const output = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('../public/', import.meta.url));
 const env = process.env;
 
@@ -57,13 +58,16 @@ function frame({ path, title, description, body }) {
   <title>${pageTitle}</title>
   <meta name="description" content="${summary}">
   <link rel="canonical" href="${canonical}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/morphly-icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/morphly-icon-180.png">
   <meta property="og:site_name" content="Morphly">
   <meta property="og:type" content="website">
   <meta property="og:title" content="${pageTitle}">
   <meta property="og:description" content="${summary}">
   <meta property="og:url" content="${canonical}">
-  ${path === '/' ? verification('google-site-verification', env.MORPHLY_GOOGLE_SITE_VERIFICATION) : ''}
-  ${path === '/' ? verification('msvalidate.01', env.MORPHLY_BING_SITE_VERIFICATION) : ''}
+  ${path === homePath ? verification('google-site-verification', env.MORPHLY_GOOGLE_SITE_VERIFICATION) : ''}
+  ${path === homePath ? verification('msvalidate.01', env.MORPHLY_BING_SITE_VERIFICATION) : ''}
   <link rel="preload" href="/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/marketing.css">
   ${clarityId ? `<meta name="morphly-clarity-project" content="${clarityId}">
@@ -72,20 +76,21 @@ function frame({ path, title, description, body }) {
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="masthead wrap">
-    <a class="wordmark" href="/"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
+    <a class="wordmark" href="${homePath}"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
     <nav aria-label="Main navigation">
-      <a href="/#features">Features</a>
+      <a href="${homePath}#features">Features</a>
       <a href="/pricing"${path === '/pricing' ? ' aria-current="page"' : ''}>Pricing</a>
       <a class="button button-small" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
   <main id="main" class="wrap">${body}</main>
   <footer class="footer wrap">
-    <a class="wordmark" href="/"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
+    <a class="wordmark" href="${homePath}"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
     <nav aria-label="Footer navigation">
-      <a href="/#features">Features</a>
+      <a href="${homePath}#features">Features</a>
       <a href="/pricing">Pricing</a>
-      <a href="https://ai.morphly.fun/privacy">Privacy</a>
+      <a href="${homePath}#install">Install on mobile</a>
+      <a href="/privacy">Privacy</a>
       ${reviewsUrl ? `<a href="${reviewsUrl}" rel="noopener noreferrer">Read or leave a review</a>` : ''}
       ${clarityId ? '<button type="button" id="analytics-settings">Analytics preferences</button>' : ''}
     </nav>
@@ -111,13 +116,13 @@ function featureLinks(items) {
 }
 
 const home = frame({
-  path: '/',
-  title: 'An AI workspace for chat, research, and building',
-  description: 'Chat, compare ideas, research with sources, and preview websites in Morphly. Top up your wallet with usage-based credits.',
+  path: homePath,
+  title: 'AI Chat, Web Research, and Website Builder',
+  description: 'Use Morphly for AI chat, web research with source links, and website previews. Start with 100 free signup credits and top up as needed.',
   body: `<section class="hero">
     <div class="hero-copy">
       <h1>Ask better questions. <em>Make things.</em></h1>
-      <p>Write with AI, research with source links, and build a website you can preview. All in one workspace.</p>
+      <p>Use Morphly AI Chat to write, research with source links, and build a website you can preview. New accounts start with 100 free credits.</p>
       <div class="actions"><a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a>
       <a class="quiet-link" href="#features">Explore features <span aria-hidden="true">↓</span></a></div>
     </div>
@@ -141,6 +146,10 @@ const home = frame({
     <h2>Choose what you want to do.</h2>
     ${featureLinks(features)}
   </section>
+  <section class="section" id="install">
+    <h2>Install Morphly on your phone</h2>
+    <p>Open the <a href="${workspace}">Morphly workspace</a> on your phone. On iPhone, use Safari’s Share menu and choose Add to Home Screen. On Android, use Chrome’s menu and choose Install app or Add to Home screen.</p>
+  </section>
   <section class="credit-band">
     <div><h2>Pay as you go.</h2><p>Top up your wallet when you need more credits.</p></div>
     <a class="quiet-link" href="/pricing">See credit pricing <span aria-hidden="true">↗</span></a>
@@ -153,7 +162,7 @@ function featurePage(feature) {
     path: '/features/' + slug,
     title, description,
     body: `<section class="feature-hero">
-      <div><a class="crumb" href="/#features">← All features</a>
+      <div><a class="crumb" href="${homePath}#features">← All features</a>
       <h1>${escape(heading)}</h1><p>${escape(intro)}</p>
       <a class="button" href="${workspaceLink(mode)}">Open ${escape(name)} <span aria-hidden="true">↗</span></a></div>
       <aside class="prompt-example"><h2>Try this prompt</h2><blockquote>${escape(prompt)}</blockquote></aside>
@@ -170,7 +179,7 @@ const pricing = frame({
   title: 'Pay-as-you-go AI Credits',
   description: 'See how Morphly credits work, how to top up your wallet, and where to review usage.',
   body: `<section class="feature-hero"><div><h1>Credits when you need them.</h1>
-    <p>Morphly uses a pay-as-you-go wallet. Add credits in your account and pay for the tools you use.</p>
+    <p>Morphly uses a pay-as-you-go wallet. Start with 100 free credits when you sign up and top up when you need more.</p>
     <a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a></div>
     <aside class="prompt-example"><h2>Top up your way</h2>
     ${startingPrice ? `<p class="starting-price"><strong>${escape(startingPrice)}</strong> for ${minimumCredits} credits</p>` : ''}
@@ -185,7 +194,7 @@ const pricing = frame({
 });
 
 const pages = [
-  { path: '/', file: 'marketing-home.html', html: home },
+  { path: homePath, file: 'marketing-home.html', html: home },
   ...features.map(feature => ({
     path: '/features/' + feature.slug,
     file: 'marketing-' + feature.slug + '.html',
@@ -198,9 +207,11 @@ const sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n' +
   pages.map(page => '  <url><loc>' + origin + page.path + '</loc></url>').join('\n') + '\n</urlset>\n';
 const robots = [
   'User-agent: *', 'Disallow: /',
+  'Allow: /$',
   ...pages.map(({ path }) => 'Allow: ' + path + '$'),
   'Allow: /privacy$',
   'Allow: /sitemap.xml$', 'Allow: /marketing.css$', 'Allow: /marketing.js$', 'Allow: /instrument-serif.woff2$',
+  'Allow: /manifest.webmanifest$', 'Allow: /morphly-icon-180.png$', 'Allow: /morphly-icon-192.png$', 'Allow: /morphly-icon-512.png$',
   'Sitemap: ' + origin + '/sitemap.xml',
 ].join('\n') + '\n';
 

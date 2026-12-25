@@ -7,6 +7,9 @@
   <meta name="theme-color" content="#f9f8f4">
   <meta name="description" content="Morphly is a credit-based workspace for chat, reasoning, and building.">
   <title>Morphly</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/morphly-icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/morphly-icon-180.png">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -16,7 +19,7 @@
     <p id="workspace-loading-status" role="status">Loading your workspace…</p>
     <button type="button" id="workspace-retry" class="auth-primary" hidden>Retry</button>
   </section>
-  <noscript><p>Morphly needs JavaScript to open your workspace. <a href="/privacy">Privacy Policy</a></p></noscript>
+  <noscript><p>Morphly needs JavaScript to open your workspace. <a href="/welcome">Explore Morphly</a> or read the <a href="/privacy">Privacy Policy</a>.</p></noscript>
   <div class="app" id="app" hidden>
     <button class="drawer-scrim" id="scrim" aria-label="Close navigation" hidden></button>
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
@@ -306,6 +309,7 @@
       <details><summary>How do I choose a response quality?</summary><p>Use Quick for short tasks. Move toward Max when you need a more detailed answer.</p></details>
       <details><summary>How are credits charged?</summary><p>Morphly temporarily reserves credits and settles the actual metered cost after the response. The wallet shows recent activity.</p></details>
       <details><summary>How does Morphly handle my data?</summary><p>Read the <a href="/privacy">Privacy Policy</a> for details about your account, Google sign-in, and data requests.</p></details>
+      <details><summary>How do I install Morphly on my phone?</summary><p>On iPhone, open Morphly in Safari and choose Share, then Add to Home Screen. On Android, open Morphly in Chrome and choose Install app or Add to Home screen from the browser menu.</p></details>
     </div>
     <button type="button" id="help-wallet" class="auth-primary">Open wallet</button>
   </dialog>

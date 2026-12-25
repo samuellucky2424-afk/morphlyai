@@ -1,12 +1,13 @@
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { artifactHtml, buildPage } from '../public/artifact.js';
 import { modes } from '../public/modes.js';
 import { createAccounts } from './accounts.js';
 import { demoProvider, providerConfig } from './providers.js';
 import { HttpError, openWalletStore } from './wallet.js';
+import { features } from '../site/pages.mjs';
 
 if (providerConfig.selected !== 'demo') {
   throw new Error('This build serves demo runs. Live provider dispatch requires the production controls in README.md.');
@@ -23,6 +24,11 @@ const staticFiles = new Map([
   ['/','workspace.html', 'text/html; charset=utf-8'],
   ['/privacy', 'privacy.html', 'text/html; charset=utf-8'],
   ['/marketing.css', 'marketing.css', 'text/css; charset=utf-8'],
+  ['/marketing.js', 'marketing.js', 'text/javascript; charset=utf-8'],
+  ['/manifest.webmanifest', 'manifest.webmanifest', 'application/manifest+json'],
+  ['/morphly-icon-180.png', 'morphly-icon-180.png', 'image/png'],
+  ['/morphly-icon-192.png', 'morphly-icon-192.png', 'image/png'],
+  ['/morphly-icon-512.png', 'morphly-icon-512.png', 'image/png'],
   ['/styles.css', 'styles.css', 'text/css; charset=utf-8'],
   ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
   ['/modes.js', 'modes.js', 'text/javascript; charset=utf-8'],
@@ -33,6 +39,16 @@ const staticFiles = new Map([
   ['/instrument-serif.woff2', 'instrument-serif.woff2', 'font/woff2'],
   ['/instrument-serif-license.txt', 'instrument-serif-license.txt', 'text/plain; charset=utf-8'],
 ].map(([url, file, type]) => [url, { type, body: readFileSync(new URL('../public/' + file, import.meta.url)) }]));
+for (const [path, name, type] of [
+  ['/welcome', 'marketing-home.html', 'text/html; charset=utf-8'],
+  ['/pricing', 'marketing-pricing.html', 'text/html; charset=utf-8'],
+  ...features.map(({ slug }) => ['/features/' + slug, 'marketing-' + slug + '.html', 'text/html; charset=utf-8']),
+  ['/robots.txt', 'robots.txt', 'text/plain; charset=utf-8'],
+  ['/sitemap.xml', 'sitemap.xml', 'application/xml; charset=utf-8'],
+]) {
+  const file = new URL('../public/' + name, import.meta.url);
+  if (existsSync(file)) staticFiles.set(path, { type, body: readFileSync(file) });
+}
 staticFiles.set('/vendor-markdown-it.js', {
   type: 'text/javascript; charset=utf-8',
   body: readFileSync(new URL('../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', import.meta.url)),
@@ -44,7 +60,7 @@ const trustedHosts = new Set(['localhost:' + port, '127.0.0.1:' + port]);
 const previewStyles = artifactHtml(buildPage('')).match(/<style>([\s\S]*?)<\/style>/)[1];
 const previewStyleHash = createHash('sha256').update(previewStyles).digest('base64');
 const securityHeaders = {
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-" + previewStyleHash + "'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-" + previewStyleHash + "'; font-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',

@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it';
 import { createAnswerFormatter } from '../public/answer-format.js';
 import { artifactHtml, buildPage } from '../public/artifact.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, researchCompleted, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
 import { localResearchClient } from './local-research.js';
 import { validateRun } from './preview-http.js';
 
@@ -53,6 +53,15 @@ test('research progress and citation metadata survive worker chunk transport', (
   assert.equal(researchCompleted({ answer: 'Unverified result', research_stage: 'completed' }), false);
   assert.deepEqual(researchSources(chunks, 'web'), [{ citation: 1, label: 'Valid', url: 'https://www.torproject.org/',
     provider: 'ddgs', publishedAt: '2026-01-02', retrievedAt: '', evidence: 'page_text' }]);
+});
+
+test('research refunds explain empty results without exposing provider diagnostics', () => {
+  assert.equal(researchFailureMessage({ error: 'Research found no usable sources.' }, 'tor'),
+    'The reviewed Tor index found no matching sources. Your reserved credits were returned.');
+  assert.equal(researchFailureMessage({ output: [{ output: { error: 'Research found no usable sources.' } }] }, 'web'),
+    'No usable sources were found. Your reserved credits were returned.');
+  assert.equal(researchFailureMessage({ error: 'private internal provider details' }, 'deep'),
+    'Research did not complete. Your reserved credits were returned.');
 });
 
 test('the local preview reads progress, identifies excerpts, and confines its service key to loopback', async () => {

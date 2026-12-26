@@ -22,7 +22,7 @@ export const researchStages = Object.freeze({
   verifying: 'Verifying information…',
   generating: 'Generating response…',
   completed: 'Research completed',
-  failed: 'Connection failed',
+  failed: 'Research failed',
 });
 
 export const suggestions = [

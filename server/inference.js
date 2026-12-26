@@ -82,6 +82,24 @@ export function researchCompleted(output) {
   return result?.research_stage === 'completed' && Array.isArray(result.research_sources);
 }
 
+const researchFailureMessages = new Map([
+  ['Research found no usable sources.', 'No usable sources were found.'],
+  ['Research could not connect. Try again or use Chat.', 'The research service could not complete the search.'],
+  ['The model could not prepare a public search.', 'The model could not prepare a search for this request.'],
+  ['The sources were retrieved but the model did not finish.', 'Sources were found, but the model did not finish its answer.'],
+  ['Research is unavailable.', 'The research service is unavailable.'],
+]);
+
+export function researchFailureMessage(provider, profile) {
+  const chunks = Array.isArray(provider?.output) ? provider.output : [provider?.output];
+  const workerError = chunks.map(chunk => (chunk?.output ?? chunk)?.error).findLast(error => researchFailureMessages.has(error));
+  const error = workerError ?? provider?.error;
+  const message = error === 'Research found no usable sources.' && profile === 'tor'
+    ? 'The reviewed Tor index found no matching sources.'
+    : researchFailureMessages.get(error) ?? 'Research did not complete.';
+  return message + ' Your reserved credits were returned.';
+}
+
 export function generatedImage(output) {
   const value = output?.image_url;
   if (typeof value !== 'string' || value.length > 2048) return null;

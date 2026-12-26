@@ -1,7 +1,7 @@
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedImage, generatedPage, researchCompleted, researchSources, researchWasPartial, retiredImageEndpoint, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedImage, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, streamedAnswer } from './inference.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
 import { createPayments, sandboxBachsEnv } from './payments.js';
@@ -690,9 +690,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   async function reconcile(row, cancel) {
     const profile = row.dispatch_input?.researchProfile;
-    const researchFailure = profile
-      ? { researchFailed: true, error: 'Research did not complete. Your reserved credits were returned.' }
-      : null;
+    const researchFailure = provider => profile
+      ? { researchFailed: true, error: researchFailureMessage(provider, profile) } : null;
     let provider;
     try {
       provider = await (cancel ? inference.cancel(row.provider_job_id, row.endpoint_id)
@@ -701,14 +700,14 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       // Runpod deletes expired jobs. Allow time for dispatch and the full job lifetime.
       const missing = error.status === 404 || row.mode === 'image' && [401, 403].includes(error.status);
       if (missing && Date.now() - new Date(row.created_at).getTime() >= 16 * 60_000) {
-        await settle(row.id, 'failed', 0, researchFailure);
+        await settle(row.id, 'failed', 0, researchFailure());
       }
       return;
     }
     if (provider.status === 'COMPLETED') {
       const text = finalAnswer(provider.output);
       if (profile && (!text || !researchCompleted(provider.output))) {
-        await settle(row.id, 'failed', 0, researchFailure);
+        await settle(row.id, 'failed', 0, researchFailure(provider));
         return;
       }
       const sources = profile ? researchSources(provider.output, profile)
@@ -770,7 +769,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       });
     } else if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
       const stopped = provider.status === 'CANCELLED';
-      await settle(row.id, stopped ? 'cancelled' : 'failed', 0, stopped ? null : researchFailure);
+      await settle(row.id, stopped ? 'cancelled' : 'failed', 0, stopped ? null : researchFailure(provider));
     }
   }
 

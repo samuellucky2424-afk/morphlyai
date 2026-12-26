@@ -305,7 +305,6 @@ function renderMessages(scroll) {
       }
       if (turn.researchProfile) message.append(element('p', 'message-note', researchStages.completed));
       if (turn.researchPartial) message.append(element('p', 'message-note', 'Some searches did not complete.'));
-      if (turn.researchFailed) message.append(element('p', 'message-note', researchStages.failed));
       const drawing = turn.artwork ? localArtwork(turn.artwork) : null;
       if (drawing) message.append(drawing);
       if (typeof turn.imageUrl === 'string' && turn.imageUrl.startsWith('https://image.runpod.ai/')) {

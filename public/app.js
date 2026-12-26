@@ -484,7 +484,7 @@ function syncModelPanel(ready, featureAvailable) {
   let label = 'Log in';
   let hideButton = false;
   if (account && !modelState?.available) {
-    detail = 'Live model access is unavailable for this account.';
+    detail = 'The live model is temporarily unavailable.';
     hideButton = true;
   } else if (modelState?.state === 'review') {
     detail = 'The model start is under review. Your credits are still reserved.';

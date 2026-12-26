@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { createPreviewCloud } from './preview-cloud.js';
 import { createPreviewHandler } from './preview-http.js';
 
 const origin = 'https://morphly-preview.example.test';
@@ -58,6 +59,45 @@ test('accepts the configured custom host and keeps writes same-origin', async ()
     method: 'POST', headers: { Origin: customOrigin, 'Sec-Fetch-Site': 'same-origin' },
   });
   assert.equal((await preview(sameOriginWrite)).status, 401);
+});
+
+test('a new signed-in live account can reach model activation without a tester list or checkout', async () => {
+  const account = { id: randomUUID(), email: 'new-account@example.test' };
+  const cookie = '__Host-morphly-preview=' + 'a'.repeat(64);
+  const env = {
+    MORPHLY_ORIGIN: origin, MORPHLY_LIVE: '1', MORPHLY_TEXT_PROVIDER: 'runpod', MORPHLY_ACTIVATION_CREDITS: '24',
+    SUPABASE_URL: 'https://morphly-test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'fixture-supabase-key',
+    SUPABASE_DATABASE_URL: 'postgres://fixture.example.test/db', RUNPOD_ENDPOINT_ID: 'fixture-endpoint',
+    RUNPOD_LIVE_API_KEY: 'fixture-runpod-key',
+  };
+  const cloud = createPreviewCloud({
+    env,
+    makePool: () => ({ async begin(work) {
+      return work(async (parts) => {
+        const sql = parts.join(' ');
+        if (sql.includes('select owner_id as id, email')) return [account];
+        if (sql.includes(' as owed')) return [{ available: 0, owed: 0, reserved: 0, spent: 0 }];
+        if (sql.includes('count(*) filter')) return [{ open: 0, gpu: 0 }];
+        if (sql.includes('greatest(available - referral_debit')) return [{ available: 0 }];
+        return [];
+      });
+    } }),
+    transport() { assert.fail('These requests must not spend GPU credits'); },
+  });
+  const live = createPreviewHandler({ env, cloud });
+  const session = await live(new Request(origin + '/api/session?wallet', { headers: { cookie } }));
+  const state = await session.json();
+  assert.equal(session.status, 200);
+  assert.equal(state.provider, 'runpod');
+  assert.equal(state.model.available, true);
+  assert.equal(state.model.state, 'asleep');
+
+  const start = headers => live(new Request(origin + '/api/model/start', {
+    method: 'POST', headers: { Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ requestId: randomUUID(), cost: 24 }),
+  }));
+  assert.equal((await start({})).status, 404);
+  assert.equal((await start({ cookie })).status, 402);
 });
 
 test('Supabase readiness reports only component status on the protected deployment', async () => {

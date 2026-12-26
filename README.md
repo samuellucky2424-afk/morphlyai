@@ -42,7 +42,7 @@ Set `BACHS_API_KEY` and `BACHS_WEBHOOK_SECRET` as server secrets, and set `BACHS
 
 For sandbox tests on Vercel, set `BACHS_SANDBOX_API_KEY`, `BACHS_SANDBOX_WEBHOOK_SECRET`, and `BACHS_SANDBOX_ORGANIZATION_ID`. Register `/api/payments/webhook/sandbox` on the same public origin. The sandbox webhook uses only the sandbox signing secret and can credit only sandbox orders. Bachs may add a processing fee to the amount paid by the customer. Morphly subtracts a customer-paid fee reported in the payment currency before comparing the payment with the stored order.
 
-Use `sk_live_` credentials only in the live workspace. Set `MORPHLY_BACHS_CHECKOUT=1` after checkout and webhook delivery are verified. Setting it back to `0` pauses new orders while continuing to accept valid payments for existing orders. `MORPHLY_LIVE_USERS=1` controls access to live inference separately.
+Use `sk_live_` credentials only in the live workspace. Set `MORPHLY_BACHS_CHECKOUT=1` after checkout and webhook delivery are verified. Setting it back to `0` pauses new orders while continuing to accept valid payments for existing orders. Every signed-in account in the live workspace can use the configured model with its available credits. The RunPod tester allowlist applies to the preview workspace.
 
 In **Vercel → Settings → Environment Variables**, add credentials as server-side variables for the demo environment:
 

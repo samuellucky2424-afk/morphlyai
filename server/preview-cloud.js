@@ -83,7 +83,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     : Math.max(1, Math.min(8, Number.parseInt(env.MORPHLY_RUNPOD_TEST_LIMIT || '', 10) || 3));
   const runpodKey = live && env.MORPHLY_TEXT_PROVIDER === 'runpod'
     ? env.RUNPOD_LIVE_API_KEY || env.RUNPOD_API_KEY : env.RUNPOD_API_KEY;
-  const inference = (live || env.MORPHLY_RUNPOD_PREVIEW === '1') && testers.size > 0 &&
+  const inference = (live || env.MORPHLY_RUNPOD_PREVIEW === '1' && testers.size > 0) &&
     runpodKey && env.RUNPOD_ENDPOINT_ID
     ? createInference({
         key: runpodKey, endpoint: env.RUNPOD_ENDPOINT_ID,
@@ -127,8 +127,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   const sandboxPayments = live
     ? createPayments({ env: sandboxBachsEnv(env), environment: 'sandbox', database, transport })
     : payments;
-  const hasModelAccess = owner => Boolean((hosted ? experiential : inference) && (testers.has(owner.toLowerCase()) ||
-    (live && payments.enabled && env.MORPHLY_LIVE_USERS === '1')));
+  const hasModelAccess = owner => Boolean((hosted ? experiential : inference) && (live || testers.has(owner.toLowerCase())));
 
   async function ensureWallet(sql, owner) {
     const credits = live ? 0 : initialCredits;
@@ -648,7 +647,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   async function start(owner, run, signal) {
     const eligible = hasModelAccess(owner);
-    if (live && !eligible) throw new PreviewError(403, 'Live model access is unavailable for this account.');
+    if (live && !eligible) throw new PreviewError(503, 'The live model is temporarily unavailable.');
     if (run.mode === 'research' && run.researchProfile && !profiles.includes(run.researchProfile)) {
       throw new PreviewError(503, 'This research mode is unavailable.');
     }
@@ -677,7 +676,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   async function startModel(owner, request) {
     if (hosted) throw new PreviewError(409, 'Hosted models are ready without activation.');
-    if (!hasModelAccess(owner)) throw new PreviewError(403, 'Live model access is unavailable for this account.');
+    if (!hasModelAccess(owner)) throw new PreviewError(503, 'The live model is temporarily unavailable.');
     const body = await requestJson(request, 1024);
     if (!uuid.test(body?.requestId || '') || body?.cost !== activationCost) {
       throw new PreviewError(400, 'Refresh Morphly to confirm the activation cost.');
@@ -889,7 +888,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       }
       if (live && route === 'model/start' && request.method === 'POST') return startModel(account.id, request);
       if (route === 'credits/checkout' && request.method === 'POST') {
-        if (live && !hasModelAccess(account.id)) throw new PreviewError(403, 'Live model access is unavailable for this account.');
+        if (live && !hasModelAccess(account.id)) throw new PreviewError(503, 'The live model is temporarily unavailable.');
         await database(sql => ensureWallet(sql, account.id));
         return payments.checkout(request, account.id);
       }

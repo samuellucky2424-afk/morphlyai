@@ -68,7 +68,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       authURL.username || authURL.password || authURL.pathname !== '/' || authURL.search || authURL.hash) {
     throw new Error('Invalid Supabase preview configuration.');
   }
-  const tester = env.MORPHLY_TESTER_USER_ID;
+  const testers = new Set([env.MORPHLY_TESTER_USER_ID, ...(env.MORPHLY_TESTER_USER_IDS || '').split(',')]
+    .map(value => value?.trim().toLowerCase()).filter(value => uuid.test(value || '')));
   const live = env.MORPHLY_LIVE === '1';
   const environment = live ? 'live' : 'sandbox';
   const hosted = live && env.MORPHLY_TEXT_PROVIDER === 'experiential';
@@ -82,7 +83,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     : Math.max(1, Math.min(8, Number.parseInt(env.MORPHLY_RUNPOD_TEST_LIMIT || '', 10) || 3));
   const runpodKey = live && env.MORPHLY_TEXT_PROVIDER === 'runpod'
     ? env.RUNPOD_LIVE_API_KEY || env.RUNPOD_API_KEY : env.RUNPOD_API_KEY;
-  const inference = (live || env.MORPHLY_RUNPOD_PREVIEW === '1') && uuid.test(tester || '') &&
+  const inference = (live || env.MORPHLY_RUNPOD_PREVIEW === '1') && testers.size > 0 &&
     runpodKey && env.RUNPOD_ENDPOINT_ID
     ? createInference({
         key: runpodKey, endpoint: env.RUNPOD_ENDPOINT_ID,
@@ -92,6 +93,11 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     : null;
   const advancedResearch = live && !hosted && Boolean(inference) && env.MORPHLY_ADVANCED_RESEARCH === '1';
   const profiles = advancedResearch ? ['web', 'deep', ...(env.MORPHLY_RESEARCH_TOR === '1' ? ['tor'] : [])] : ['web'];
+  const researchHealth = env.MORPHLY_RESEARCH_HEALTH_ORIGIN ? new URL(env.MORPHLY_RESEARCH_HEALTH_ORIGIN) : null;
+  if (researchHealth && (researchHealth.protocol !== 'https:' || researchHealth.username || researchHealth.password ||
+      researchHealth.pathname !== '/' || researchHealth.search || researchHealth.hash)) {
+    throw new Error('Invalid research health origin.');
+  }
   const publicCA = env.SUPABASE_DB_CA?.trim();
   const ssl = { rejectUnauthorized: true };
   if (publicCA) {
@@ -121,7 +127,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   const sandboxPayments = live
     ? createPayments({ env: sandboxBachsEnv(env), environment: 'sandbox', database, transport })
     : payments;
-  const hasModelAccess = owner => Boolean((hosted ? experiential : inference) && (owner === tester ||
+  const hasModelAccess = owner => Boolean((hosted ? experiential : inference) && (testers.has(owner.toLowerCase()) ||
     (live && payments.enabled && env.MORPHLY_LIVE_USERS === '1')));
 
   async function ensureWallet(sql, owner) {
@@ -480,6 +486,17 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const researchProfile = run.mode === 'research' && advancedResearch ? run.researchProfile ?? 'web' : null;
     let prepared = { sources: [] };
     try {
+      if (researchProfile && researchHealth) {
+        const health = await transport(new URL('/api/health', researchHealth), {
+          redirect: 'error', signal: AbortSignal.timeout(3500),
+        }).then(response => response.ok ? response.json() : null).catch(() => null);
+        if (health?.status !== 'ready') {
+          await settle(id, 'failed', 0, {
+            researchFailed: true, error: 'Research could not connect. Your reserved credits were returned.',
+          });
+          return;
+        }
+      }
       if (run.purpose !== 'activation' && !researchProfile) prepared = await database(async sql => {
         const saved = await sql`
           select content from morphly_workspace.memories where owner_id = ${owner} order by created_at desc limit 6

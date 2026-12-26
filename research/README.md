@@ -114,7 +114,7 @@ curl.exe --no-buffer http://127.0.0.1:8310/api/research `
 | Index and crawler | `ELASTICSEARCH_URL`, optional paired `ELASTICSEARCH_USERNAME` and `ELASTICSEARCH_PASSWORD`, optional `ONION_SOURCES_FILE`. The crawler also needs `TOR_SOCKS_URL`; Compose wires both services’ private addresses. |
 | Local workspace | `MORPHLY_LOCAL_RESEARCH_ORIGIN` and `MORPHLY_LOCAL_RESEARCH_TOKEN`. The local bridge accepts a loopback HTTP address. |
 | RunPod worker | `RESEARCH_SERVICE_ORIGIN` and `RESEARCH_SERVICE_TOKEN`. The worker requires HTTPS, with explicit `RESEARCH_ALLOW_LOCAL_HTTP=1` for a loopback-only test. `RESEARCH_NATIVE_TOOL_CALLS=0` optionally skips the native tool attempt on a template that has proved incompatible. |
-| Vercel server | `MORPHLY_ADVANCED_RESEARCH=1` enables Web Search and Deep Research on the RunPod text path. Add `MORPHLY_RESEARCH_TOR=1` separately after the onion index has passed staging tests. Both flags default off. |
+| Vercel server | `MORPHLY_ADVANCED_RESEARCH=1` enables Web Search and Deep Research on the RunPod text path. Add `MORPHLY_RESEARCH_TOR=1` separately after the onion index has passed staging tests. Both flags default off. Set `MORPHLY_RESEARCH_HEALTH_ORIGIN` to the research service's HTTPS origin to check availability before submitting a GPU job. |
 
 The service keeps bounded, process-local search results and coalesces matching in-flight searches. Cached snippets still pass through page retrieval for current evidence. Vercel continues to enforce the wallet reservation, charge and refund and the existing RunPod spend limit. A failed research result releases the user’s credit hold when reconciled. RunPod can still bill for time already used by a job.
 

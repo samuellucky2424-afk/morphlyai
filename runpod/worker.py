@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from model_manifest import DIRECTORY, READY_FILE, REPOSITORY, REVISION, SHARDS
+from research_tool import MODES, run_research
 import stage_model
 
 LOCAL_SERVER = "http://127.0.0.1:8032"
@@ -74,19 +75,30 @@ def handler(job):
     except ValueError as error:
         yield {"error": str(error)}
         return
+    research = data.get("research_mode")
+    question = messages[-1]["content"]
+    if research is not None and (
+        not isinstance(research, str) or research not in MODES
+        or not 2 <= len(question) <= 6000
+        or not os.getenv("RESEARCH_SERVICE_ORIGIN") or not os.getenv("RESEARCH_SERVICE_TOKEN")
+    ):
+        yield {"research_stage": "failed", "error": "Research is unavailable."}
+        return
     try:
         ensure_llama()
     except (OSError, RuntimeError) as error:
         print(f"Model startup failed: {error}", flush=True)
         yield {"error": "The model is not ready."}
         return
-    if data.get("fast_chat") is True and not data["deep_reasoning"]:
+    if research:
+        yield from run_research(question, research, research_completion, infer)
+    elif data.get("fast_chat") is True and not data["deep_reasoning"]:
         yield from stream_chat(messages, measure_gpu=data.get("measure_gpu") is True)
     else:
         yield infer(messages, data["deep_reasoning"])
 
 
-def completion_request(messages, deep, stream=False):
+def completion_request(messages, deep, stream=False, extra=None):
     if deep:
         system = messages[0]
         messages = [{**system, "content": system["content"] +
@@ -104,11 +116,18 @@ def completion_request(messages, deep, stream=False):
         payload["reasoning_effort"] = "none"
     if stream:
         payload["stream_options"] = {"include_usage": True}
+    if extra:
+        payload.update(extra)
     return urllib.request.Request(
         LOCAL_SERVER + "/v1/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
+
+
+def research_completion(messages, options, timeout):
+    with urllib.request.urlopen(completion_request(messages, False, extra=options), timeout=timeout) as response:
+        return json.load(response)
 
 
 def infer(messages, deep, timeout=125):

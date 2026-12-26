@@ -8,6 +8,23 @@ export const modes = {
 
 export const samplePrompt = 'Build a one-page website for a coastal cafe called Northwind';
 
+export const researchModes = Object.freeze({
+  web: 'Web Search',
+  deep: 'Deep Research',
+  tor: 'Dark Web Research',
+});
+
+export const researchStages = Object.freeze({
+  preparing: 'Preparing research…',
+  connecting: 'Connecting to search provider…',
+  searching: 'Searching sources…',
+  reading: 'Reading results…',
+  verifying: 'Verifying information…',
+  generating: 'Generating response…',
+  completed: 'Research completed',
+  failed: 'Connection failed',
+});
+
 export const suggestions = [
   { mode: 'chat', label: 'How credits are counted', prompt: 'How are credits counted?' },
   { mode: 'reason', label: 'Host a model or call an API?', prompt: 'Help me decide whether to host a model or call an API.' },

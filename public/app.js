@@ -1,4 +1,4 @@
-import { modes, samplePrompt, suggestions, templates } from './modes.js';
+import { modes, researchModes, researchStages, samplePrompt, suggestions, templates } from './modes.js';
 import { artifactHtml, buildPage } from './artifact.js';
 import { parseTopUpAmount, quoteTopUp, topUpCreditStops, topUpExample } from './credits.js';
 import { enhancePrompt } from './prompt-enhancer.js';
@@ -66,6 +66,8 @@ let account = null;
 let previewModel = null;
 let liveMode = false;
 let modelState = null;
+let localResearchProfiles = null;
+let researchProfile = 'web';
 let selectedQuality = null;
 let activationBusy = false;
 let paymentPack = null;
@@ -270,6 +272,7 @@ function renderMessages(scroll) {
     } else {
       const text = element('div', 'answer-text');
       text.innerHTML = formatAnswer(turn.text);
+      if (turn.researchProfile) linkResearchCitations(text, turn.sources ?? []);
       if (turn.lead) {
         let lead = text.firstElementChild;
         if (lead?.tagName !== 'P') {
@@ -281,21 +284,28 @@ function renderMessages(scroll) {
       message.append(text);
       if (turn.artifact && turn.example) message.append(element('p', 'message-note', 'You can regenerate the example with demo credits.'));
       if (turn.sources?.length) {
-        const sources = element('ul', 'source-list');
+        const sources = element(turn.researchProfile ? 'ol' : 'ul', 'source-list');
         for (const source of turn.sources) {
           const row = element('li');
-          let url;
-          try { url = new URL(source.url); } catch { continue; }
-          if (url.protocol !== 'https:' || url.username || url.password) continue;
-          const link = element('a', '', source.label);
-          link.href = url.href;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
+          const link = sourceLink(source, source.label, Boolean(turn.researchProfile));
+          if (!link) continue;
+          if (turn.researchProfile && Number.isInteger(source.citation)) row.value = source.citation;
           row.append(link);
+          if (turn.researchProfile) {
+            const details = [
+              source.provider, source.publishedAt ? 'Published ' + source.publishedAt : '',
+              source.evidence === 'search_excerpt' ? 'Search excerpt' : '',
+              new URL(link.href).hostname.endsWith('.onion') ? 'Tor Browser required' : '',
+            ].filter(Boolean);
+            if (details.length) row.append(element('small', '', details.join(' · ')));
+          }
           sources.append(row);
         }
         message.append(sources);
       }
+      if (turn.researchProfile) message.append(element('p', 'message-note', researchStages.completed));
+      if (turn.researchPartial) message.append(element('p', 'message-note', 'Some searches did not complete.'));
+      if (turn.researchFailed) message.append(element('p', 'message-note', researchStages.failed));
       const drawing = turn.artwork ? localArtwork(turn.artwork) : null;
       if (drawing) message.append(drawing);
       if (typeof turn.imageUrl === 'string' && turn.imageUrl.startsWith('https://image.runpod.ai/')) {
@@ -340,14 +350,44 @@ function renderMessages(scroll) {
   }
   if (busy?.threadId === activeId) {
     const liveRun = liveMode || previewModel && ['chat', 'reason', 'research'].includes(busy.request.mode);
-    const status = liveRun ? 'Waiting for the model…'
-      : busy.jobId ? 'Morphly is working…' : 'Starting demo run…';
+    const status = researchStages[busy.researchStage] || (liveRun ? 'Waiting for the model…'
+      : busy.jobId ? 'Morphly is working…' : 'Starting demo run…');
     inner.append(busy.partial
       ? element('div', 'streaming-answer', busy.partial)
       : element('p', 'pending-message', status));
   }
   list.replaceChildren(inner);
   if (scroll) list.scrollTop = list.scrollHeight;
+}
+
+function sourceLink(source, label, allowHttp) {
+  let url;
+  try { url = new URL(source?.url); } catch { return null; }
+  if (!(url.protocol === 'https:' || allowHttp && url.protocol === 'http:') || url.username || url.password) return null;
+  const link = element('a', '', label);
+  link.href = url.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
+function linkResearchCitations(container, sources) {
+  // Only links created from the backend's numbered source list count as citations.
+  for (const link of container.querySelectorAll('a')) link.replaceWith(...link.childNodes);
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) textNodes.push(text);
+  for (const text of textNodes) {
+    if (text.parentElement?.closest('pre, code') || !/\[\d+\]/.test(text.textContent)) continue;
+    const replacement = document.createDocumentFragment();
+    for (const part of text.textContent.split(/(\[\d+\])/)) {
+      const reference = /^\[(\d+)\]$/.exec(part);
+      const cited = reference && sources.find((source, index) => (source.citation ?? index + 1) === Number(reference[1]));
+      const link = cited && sourceLink(cited, part, true);
+      replacement.append(link || part);
+    }
+    text.replaceWith(replacement);
+  }
 }
 
 function renderPreview() {
@@ -405,12 +445,21 @@ function syncComposer() {
       : 'Send this revision as a new turn.';
   const ownRun = busy?.threadId === activeId;
   const ready = modelIsReady();
-  const featureAvailable = mode !== 'research' || modelState?.research;
+  const profiles = modelState?.researchProfiles ?? localResearchProfiles ?? ['web'];
+  const profileSelect = el('research-profile');
+  if (profiles.length && !profiles.includes(researchProfile)) researchProfile = profiles[0];
+  profileSelect.value = researchProfile;
+  const featureAvailable = mode !== 'research' || ((!liveMode || modelState?.research) && profiles.includes(researchProfile));
+  el('research-options').hidden = mode !== 'research';
+  profileSelect.disabled = Boolean(busy) || !profiles.length;
+  for (const option of profileSelect.options) option.disabled = !profiles.includes(option.value);
+  el('research-mode-note').textContent = researchProfile === 'tor'
+    ? 'Searches reviewed public onion sources. Open citations in Tor Browser.' : '';
   el('model-panel').hidden = !liveMode;
   el('attach').hidden = liveMode;
   if (liveMode) syncModelPanel(ready, featureAvailable);
   el('send').hidden = ownRun;
-  el('send').disabled = !hasText || !!busy || !walletState || liveMode && (!ready || !featureAvailable);
+  el('send').disabled = !hasText || !!busy || !walletState || !featureAvailable || liveMode && !ready;
   el('cancel-run').hidden = !ownRun || Boolean(modelState?.hosted);
   el('cancel-run').disabled = !busy?.jobId;
   const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode]?.reserve;
@@ -598,18 +647,29 @@ async function startModel() {
 }
 
 async function runJob(run) {
+  const pollingDeadline = Date.now() + 17 * 60_000;
   try {
     let response = run.jobId
       ? await withRetry(() => api('jobs/' + run.jobId))
       : await withRetry(() => api('jobs', run.request));
     run.jobId = response.job.id;
     run.partial = response.job.partial || '';
+    run.researchStage = response.job.researchStage || run.researchStage;
     setBusy(run);
     renderMessages(true);
     syncComposer();
     while (response.job.status === 'pending') {
+      if (run.request.mode === 'research' && Date.now() >= pollingDeadline) {
+        showError('Research status took too long. Reload Morphly to check this run.');
+        return;
+      }
       await pause(response.job.streaming ? 650 : previewModel || modelState?.hosted ? 2200 : 260);
       response = await withRetry(() => api('jobs/' + run.jobId));
+      const stages = Object.keys(researchStages);
+      if (stages.indexOf(response.job.researchStage) > stages.indexOf(run.researchStage)) {
+        run.researchStage = response.job.researchStage;
+        if (activeId === run.threadId) renderMessages(true);
+      }
       if (response.job.status === 'pending' && response.job.partial && response.job.partial !== run.partial) {
         run.partial = response.job.partial;
         if (activeId === run.threadId) renderMessages(true);
@@ -626,7 +686,8 @@ async function runJob(run) {
           : job.output?.error || (job.provider === 'runpod'
             || job.provider === 'experiential' ? 'The model could not finish this request. Your reserved credits were returned.'
             : 'The demo run ended early. Your reserved credits were returned.');
-      thread.turns.push({ role: 'assistant', prompt: run.request.prompt, text });
+      thread.turns.push({ role: 'assistant', prompt: run.request.prompt, text,
+        researchFailed: job.researchStage === 'failed' || run.researchStage === 'failed' });
       saveThreads();
     }
     setBusy(null);
@@ -651,7 +712,8 @@ async function runJob(run) {
 function submitRun(text, file = null) {
   const clean = text?.trim();
   if (!clean || busy || !walletState || !modes[mode]?.model || liveMode && !modelIsReady()) return;
-  if (liveMode && mode === 'research' && !modelState.research) return;
+  const profiles = modelState?.researchProfiles ?? localResearchProfiles ?? ['web'];
+  if (mode === 'research' && ((liveMode && !modelState.research) || !profiles.includes(researchProfile))) return;
   const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode].reserve;
   if (modelState?.hosted && !hold) return;
   if (walletState.available < hold) {
@@ -670,6 +732,10 @@ function submitRun(text, file = null) {
     text: clean + (file ? '\n' + file.name : '') });
   saveThreads();
   const run = { threadId: activeId, request: { requestId, mode, prompt: clean, attachment: file, threadId: activeId } };
+  if (mode === 'research') {
+    run.request.researchProfile = researchProfile;
+    if (localResearchProfiles || modelState?.researchProfiles?.includes('deep')) run.researchStage = 'preparing';
+  }
   if (modelState?.hosted) run.request.quality = selectedQuality.id;
   setBusy(run);
   editDraft = null;
@@ -743,6 +809,7 @@ function loadWorkspace(session) {
   account = session.account;
   liveMode = Boolean(session.live);
   modelState = session.model || null;
+  localResearchProfiles = session.researchProfiles || null;
   const tiers = modelState?.qualities || [];
   const preferred = readStorage(localStorage, 'morphly-response-quality-v1', null);
   el('quality-slider').max = String(Math.max(0, tiers.length - 1));
@@ -1296,6 +1363,11 @@ el('attachment').addEventListener('change', async () => {
   }
 });
 promptInput.addEventListener('input', syncComposer);
+el('research-profile').addEventListener('change', event => {
+  const profile = event.currentTarget.value;
+  if (Object.hasOwn(researchModes, profile)) researchProfile = profile;
+  syncComposer();
+});
 el('cancel-edit').addEventListener('click', () => {
   if (!editDraft) return;
   const { text, attachment: previousFile, enhancement: previousEnhancement } = editDraft;

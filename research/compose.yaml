@@ -1,0 +1,98 @@
+services:
+  research:
+    build:
+      context: .
+      target: runtime
+    ports: ["127.0.0.1:8310:8310"]
+    environment:
+      RESEARCH_TOKEN: ${RESEARCH_TOKEN:?Set RESEARCH_TOKEN in research/.env}
+      BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
+      ELASTICSEARCH_URL: http://search-index:9200
+      RESEARCH_MAX_QUERIES: ${RESEARCH_MAX_QUERIES:-4}
+      RESEARCH_REQUESTS_PER_MINUTE: ${RESEARCH_REQUESTS_PER_MINUTE:-24}
+      RESEARCH_TIMEOUT_SECONDS: ${RESEARCH_TIMEOUT_SECONDS:-18}
+      RESEARCH_CONCURRENCY: ${RESEARCH_CONCURRENCY:-3}
+      RESEARCH_CACHE_SECONDS: ${RESEARCH_CACHE_SECONDS:-300}
+      DDGS_BACKEND: ${DDGS_BACKEND:-yahoo}
+    networks:
+      web-egress:
+        gw_priority: 1
+      index: {}
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8310/api/health',timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 4
+  search-index:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.9
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      ingest.geoip.downloader.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes: ["ahmia-index-data:/usr/share/elasticsearch/data"]
+    networks: [index]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s"]
+      interval: 15s
+      timeout: 4s
+      retries: 8
+  tor:
+    build:
+      context: .
+      dockerfile: Dockerfile.tor
+    networks:
+      tor-access:
+        ipv4_address: 172.29.48.2
+      tor-egress:
+        gw_priority: 1
+    volumes: ["tor-state:/var/lib/tor"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 160m
+    cpus: 0.5
+  crawler:
+    profiles: [crawl]
+    build:
+      context: .
+      target: crawler
+    depends_on:
+      tor:
+        condition: service_started
+      search-index:
+        condition: service_healthy
+    environment:
+      ELASTICSEARCH_URL: http://search-index:9200
+      TOR_SOCKS_URL: socks5h://tor:9050
+    networks: [tor-access, index]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+networks:
+  web-egress: {}
+  tor-egress: {}
+  index:
+    internal: true
+  tor-access:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.48.0/28
+volumes:
+  ahmia-index-data: {}
+  tor-state: {}

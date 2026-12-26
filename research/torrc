@@ -1,0 +1,5 @@
+ClientOnly 1
+SocksPort 172.29.48.2:9050 OnionTrafficOnly
+SafeSocks 1
+DataDirectory /var/lib/tor
+Log notice stdout

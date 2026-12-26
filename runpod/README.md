@@ -2,6 +2,23 @@
 
 This repository contains the queue-based RunPod Serverless worker for Morphly. It runs the pinned [Huihui Qwen3.8 27B Abliterated GGUF](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF) with llama.cpp. The worker returns final answer text and includes the model repository and pinned revision for verification.
 
+## Research staging smoke test
+
+Use the `codex/research-staging` branch of the private worker repository on a separate queue-based staging endpoint. Its entrypoint accepts only `research_smoke`. The job loads the pinned model once and runs Web Search, Deep Research and Dark Web Research through the regular research handler. Use an already populated model volume and verify the selected rate and GPU before starting a job. For this check, use zero active workers, one maximum flex worker and a short idle timeout.
+
+Set `RESEARCH_SERVICE_ORIGIN` and `RESEARCH_SERVICE_TOKEN` on the staging endpoint. First confirm the standalone service has a ready Ahmia index and can complete authenticated NDJSON research over HTTPS. Keep those credentials in the staging endpoint's environment. Leave the native tool attempt enabled for the first smoke test.
+
+Submit one job with a bounded execution window. Poll the job status or stream until it finishes, and cancel it if the time budget is exceeded.
+
+```json
+{
+  "input": { "operation": "research_smoke" },
+  "policy": { "executionTimeout": 360000, "ttl": 480000 }
+}
+```
+
+Check that each profile emits `research_stage: completed` with the pinned model revision. Record `research_planner` as `native` or `structured`, look up every numbered answer reference in `research_sources`, and check that the Tor citation is the reviewed public onion. Deep Research should cite at least two sources. Record `load_ms` and each profile's `mode_elapsed_ms` separately, then confirm the staging worker scales back to zero. Leave the production endpoint and routing alone during the smoke test.
+
 ## Preview setup
 
 1. Build the root Dockerfile from the `qwen38-27b` branch. Use one GPU, with 24 GB VRAM as the initial test target, 0 active workers and 1 maximum worker. Start with the existing 15-minute idle window and measure cold and warm response times before changing the production routing. For an isolated smoke test, a shorter idle window lowers the cost of waiting for the worker to shut down.

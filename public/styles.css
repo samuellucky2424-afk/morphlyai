@@ -183,6 +183,10 @@ button { border: 0; background: transparent; }
 .text-button:hover { background: var(--selected); color: var(--ink); }
 .source-list { margin: 8px 0; padding-inline-start: 20px; }
 .source-list li { margin: 4px 0; }
+.source-list small { color: var(--muted); margin-left: 5px; }
+.research-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; color: var(--muted); }
+.research-options select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+.research-options small { flex-basis: 100%; }
 .artwork { display: block; width: min(100%, 480px); height: auto; border: 1px solid var(--line); border-radius: 14px; }
 .pending-message { color: var(--muted); }
 .streaming-answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }

@@ -3,4 +3,5 @@
 .vercel/
 node_modules/
 supabase/
+research/
 server/*.test.js

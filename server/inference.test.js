@@ -4,7 +4,9 @@ import MarkdownIt from 'markdown-it';
 import { createAnswerFormatter } from '../public/answer-format.js';
 import { artifactHtml, buildPage } from '../public/artifact.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { answerLimitReached, buildMessages, createInference, finalAnswer, generatedPage, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, researchCompleted, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
+import { localResearchClient } from './local-research.js';
+import { validateRun } from './preview-http.js';
 
 test('the approved worker returns final content only', () => {
   assert.equal(finalAnswer({ choices: [{ message: { reasoning_content: 'private', content: 'Answer' } }] }), 'Answer');
@@ -12,6 +14,65 @@ test('the approved worker returns final content only', () => {
   assert.equal(finalAnswer({ answer: '<think>unfinished private draft' }), '');
   assert.equal(finalAnswer({ choices: [{ message: { reasoning_content: 'no answer' } }] }), '');
   assert.equal(finalAnswer([{ partial: 'Answer' }, { answer: 'Answer complete' }]), 'Answer complete');
+});
+
+test('advanced research uses one existing worker job and accepts only supported profiles', async () => {
+  const request = { threadId: '550e8400-e29b-41d4-a716-446655440000',
+    requestId: 'c56a4180-65aa-42ec-a945-5fd21dec0538', mode: 'research', researchProfile: 'deep', prompt: 'Compare two public documents' };
+  assert.throws(() => validateRun({ ...request, mode: 'chat' }), /research mode/);
+  assert.throws(() => validateRun({ ...request, researchProfile: 'private' }), /research mode/);
+  const payloads = [];
+  const inference = createInference({ key: 'test-only', endpoint: 'endpoint-test', async transport(url, options) {
+    payloads.push(JSON.parse(options.body));
+    return Response.json({ id: 'test-job' });
+  } });
+  await inference.submit({ ...validateRun(request), memory: ['private earlier conversation'] });
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].input.research_mode, 'deep');
+  assert.equal(payloads[0].input.messages.length, 2);
+  assert.equal(payloads[0].input.messages.at(-1).content, request.prompt);
+  assert.equal(payloads[0].input.deep_reasoning, false);
+});
+
+test('research progress and citation metadata survive worker chunk transport', () => {
+  const sources = [
+    { label: 'Valid', url: 'https://www.torproject.org/', provider: 'ddgs', published_at: '2026-01-02', evidence: 'page_text' },
+    { label: 'Unsafe', url: 'javascript:alert(1)' },
+    { label: 'Wrong surface', url: 'http://' + 'a'.repeat(56) + '.onion/' },
+  ];
+  const chunks = [
+    { output: { research_stage: 'generating' } }, { output: { research_stage: 'searching' } },
+    { output: { research_stage: 'completed', answer: 'See the project [1].', research_sources: sources, research_partial: true } },
+  ];
+  assert.equal(currentResearchStage({ stream: chunks.slice(0, 2) }), 'generating');
+  assert.equal(currentResearchStage(chunks), 'completed');
+  assert.equal(finalAnswer(chunks), 'See the project [1].');
+  assert.equal(researchWasPartial(chunks), true);
+  assert.equal(researchCompleted(chunks), true);
+  assert.equal(researchCompleted({ answer: 'An older worker returned ordinary chat.' }), false);
+  assert.equal(researchCompleted({ answer: 'Unverified result', research_stage: 'completed' }), false);
+  assert.deepEqual(researchSources(chunks, 'web'), [{ citation: 1, label: 'Valid', url: 'https://www.torproject.org/',
+    provider: 'ddgs', publishedAt: '2026-01-02', retrievedAt: '', evidence: 'page_text' }]);
+});
+
+test('the local preview reads progress, identifies excerpts, and confines its service key to loopback', async () => {
+  const env = { MORPHLY_LOCAL_RESEARCH_ORIGIN: 'http://127.0.0.1:8310', MORPHLY_LOCAL_RESEARCH_TOKEN: 'fixture' };
+  const stages = [];
+  const preview = localResearchClient(env, async (url, options) => {
+    assert.equal(url.href, 'http://127.0.0.1:8310/api/research');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Authorization, 'Bearer fixture');
+    return new Response([
+      { stage: 'searching' }, { stage: 'completed', sources: [{ title: 'Fixture',
+        url: 'https://www.torproject.org/', text: 'Source excerpt', provider: 'ddgs', evidence: 'search_excerpt' }] },
+    ].map(JSON.stringify).join('\n') + '\n');
+  });
+  assert.throws(() => localResearchClient({ ...env, MORPHLY_LOCAL_RESEARCH_ORIGIN: 'https://search.example.org' }), /loopback/);
+  const result = await preview({ researchProfile: 'web', prompt: 'Search a public topic' }, undefined, stage => stages.push(stage));
+  assert.deepEqual(stages, ['searching', 'completed']);
+  assert.match(result.text, /Local retrieval preview/);
+  assert.equal(result.sources[0].evidence, 'search_excerpt');
+  assert.deepEqual(result.usage, { credits: 18, kind: 'demo' });
 });
 
 test('length-limited replies are detected without labelling natural endings as cut off', () => {

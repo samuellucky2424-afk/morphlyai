@@ -1,4 +1,4 @@
-import { modes } from '../public/modes.js';
+import { modes, researchModes } from '../public/modes.js';
 
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -65,6 +65,10 @@ export function validateRun(body) {
     throw new PreviewError(400, 'Choose a mode and enter a prompt of up to 6,000 characters.');
   }
   const attachment = body.attachment;
+  if (body.researchProfile !== undefined && (body.mode !== 'research' ||
+      typeof body.researchProfile !== 'string' || !Object.hasOwn(researchModes, body.researchProfile))) {
+    throw new PreviewError(400, 'Choose a supported research mode.');
+  }
   if (attachment != null && (typeof attachment.name !== 'string' || !attachment.name ||
       attachment.name.length > 120 || /[\x00-\x1f]/.test(attachment.name) ||
       typeof attachment.text !== 'string' || Buffer.byteLength(attachment.text) > 20000)) {
@@ -73,6 +77,7 @@ export function validateRun(body) {
   return {
     requestId: body.requestId, threadId: body.threadId, mode: body.mode, prompt,
     attachment: attachment ? { name: attachment.name, text: attachment.text } : null,
+    ...(body.researchProfile !== undefined && { researchProfile: body.researchProfile }),
     ...(body.quality !== undefined ? { quality: body.quality } : {}),
   };
 }

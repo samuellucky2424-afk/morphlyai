@@ -1,7 +1,7 @@
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { answerLimitReached, buildMessages, createInference, finalAnswer, generatedImage, generatedPage, retiredImageEndpoint, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedImage, generatedPage, researchCompleted, researchSources, researchWasPartial, retiredImageEndpoint, streamedAnswer } from './inference.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
 import { createPayments, sandboxBachsEnv } from './payments.js';
@@ -45,6 +45,11 @@ function publicJob(row) {
     output: row.result,
     ...(row.status === 'submitted' && row.dispatch_input?.fastChat
       ? { streaming: true, partial: row.dispatch_input.partial || '' } : {}),
+    ...(row.result?.researchFailed ? { researchStage: 'failed' }
+      : row.result?.researchProfile ? { researchStage: 'completed' }
+        : row.dispatch_input?.researchProfile
+          ? { researchStage: row.dispatch_input.researchStage || 'preparing', streaming: row.status === 'submitted' }
+          : {}),
   };
 }
 
@@ -85,6 +90,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         transport,
       })
     : null;
+  const advancedResearch = live && !hosted && Boolean(inference) && env.MORPHLY_ADVANCED_RESEARCH === '1';
+  const profiles = advancedResearch ? ['web', 'deep', ...(env.MORPHLY_RESEARCH_TOR === '1' ? ['tor'] : [])] : ['web'];
   const publicCA = env.SUPABASE_DB_CA?.trim();
   const ssl = { rejectUnauthorized: true };
   if (publicCA) {
@@ -156,7 +163,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   async function readHistory(owner) {
     const history = await database(sql => sql`
-      select h.thread_id, h.prompt, h.attachment_name, c.title, r.id, r.mode, r.provider, r.status, r.result
+      select h.thread_id, h.prompt, h.attachment_name, c.title, r.id, r.mode, r.provider, r.status, r.result,
+             r.dispatch_input->>'researchStage' as research_stage
       from morphly_workspace.run_history h join morphly_workspace.conversations c
         on c.owner_id = h.owner_id and c.id = h.thread_id
       join morphly_workspace.runs r on r.id = h.run_id
@@ -173,11 +181,13 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         text: row.prompt + (row.attachment_name ? '\n' + row.attachment_name : '') });
       if (terminal.has(row.status) && !(row.provider === 'experiential' && row.status === 'unknown')) {
         thread.turns.push({
-          ...(row.status === 'complete' ? row.result : { text: failureText(row) }),
+          ...(row.status === 'complete' ? row.result : { text: failureText(row),
+            researchFailed: row.result?.researchFailed === true }),
           role: 'assistant', prompt: row.prompt, provider: row.status === 'complete' ? row.provider : null,
         });
       } else {
-        pendingRun = { jobId: row.id, threadId: row.thread_id, request: { prompt: row.prompt, mode: row.mode } };
+        pendingRun = { jobId: row.id, threadId: row.thread_id, request: { prompt: row.prompt, mode: row.mode },
+          ...(row.research_stage && { researchStage: row.research_stage }) };
       }
     }
     return { threads, pendingRun };
@@ -369,7 +379,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     };
     const base = {
       available, cost: activationCost, idleMinutes,
-      research: available && inference.canSearch, images: false,
+      research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {
@@ -467,9 +477,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   async function dispatch(owner, id, run) {
+    const researchProfile = run.mode === 'research' && advancedResearch ? run.researchProfile ?? 'web' : null;
     let prepared = { sources: [] };
     try {
-      if (run.purpose !== 'activation') prepared = await database(async sql => {
+      if (run.purpose !== 'activation' && !researchProfile) prepared = await database(async sql => {
         const saved = await sql`
           select content from morphly_workspace.memories where owner_id = ${owner} order by created_at desc limit 6
         `;
@@ -493,8 +504,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           ]),
         };
       });
-      prepared.sources = !hosted && run.mode === 'research' ? await inference.search(run.prompt) : [];
-      if (!hosted && run.mode === 'research' && !prepared.sources?.length) {
+      prepared.sources = !hosted && run.mode === 'research' && !advancedResearch ? await inference.search(run.prompt) : [];
+      if (!hosted && run.mode === 'research' && !advancedResearch && !prepared.sources?.length) {
         await settle(id, 'failed', 0, { error: 'Web Research found no usable sources. Your reserved credits were returned.' });
         return;
       }
@@ -505,7 +516,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const fastChat = live && !hosted && run.mode === 'chat' && run.purpose !== 'activation';
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
-        dispatch_input = ${sql.json({ sources: prepared.sources, sentAt: Date.now(), fastChat })}
+        dispatch_input = ${sql.json({ sources: prepared.sources, sentAt: Date.now(), fastChat,
+          ...(researchProfile && { researchProfile, researchStage: 'preparing' }) })}
       where id = ${id} and status = 'reserved' returning id
     `);
     if (!claimed) return;
@@ -515,7 +527,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
     try {
       const providerJob = await (run.purpose === 'activation' ? inference.activate()
-        : inference.submit({ ...run, ...prepared, stream: fastChat }));
+        : inference.submit({ ...run, ...prepared, stream: fastChat, researchProfile }));
       await database(sql => sql`
         update morphly_workspace.runs set status = 'submitted', provider_job_id = ${providerJob}
         where id = ${id} and status in ('dispatching','unknown')
@@ -620,11 +632,14 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   async function start(owner, run, signal) {
     const eligible = hasModelAccess(owner);
     if (live && !eligible) throw new PreviewError(403, 'Live model access is unavailable for this account.');
+    if (run.mode === 'research' && run.researchProfile && !profiles.includes(run.researchProfile)) {
+      throw new PreviewError(503, 'This research mode is unavailable.');
+    }
     if (hosted) {
       const tier = qualityTiers.find(entry => entry.id === (run.quality ?? defaultQuality));
       if (!tier) throw new PreviewError(400, 'Choose a supported response quality.');
       run = { ...run, quality: tier.id, model: tier.model };
-    } else if (live && run.mode === 'research' && !inference.canSearch) {
+    } else if (live && run.mode === 'research' && !advancedResearch && !inference.canSearch) {
       throw new PreviewError(503, modes[run.mode].label + ' is unavailable right now.');
     }
     const paid = eligible && (live || (['chat', 'reason', 'research'].includes(run.mode) &&
@@ -657,6 +672,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   async function reconcile(row, cancel) {
+    const profile = row.dispatch_input?.researchProfile;
+    const researchFailure = profile
+      ? { researchFailed: true, error: 'Research did not complete. Your reserved credits were returned.' }
+      : null;
     let provider;
     try {
       provider = await (cancel ? inference.cancel(row.provider_job_id, row.endpoint_id)
@@ -665,14 +684,23 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       // Runpod deletes expired jobs. Allow time for dispatch and the full job lifetime.
       const missing = error.status === 404 || row.mode === 'image' && [401, 403].includes(error.status);
       if (missing && Date.now() - new Date(row.created_at).getTime() >= 16 * 60_000) {
-        await settle(row.id, 'failed');
+        await settle(row.id, 'failed', 0, researchFailure);
       }
       return;
     }
     if (provider.status === 'COMPLETED') {
       const text = finalAnswer(provider.output);
-      const sources = (row.dispatch_input?.sources || []).map(({ label, url }) => ({ label, url }));
+      if (profile && (!text || !researchCompleted(provider.output))) {
+        await settle(row.id, 'failed', 0, researchFailure);
+        return;
+      }
+      const sources = profile ? researchSources(provider.output, profile)
+        : (row.dispatch_input?.sources || []).map(({ label, url }) => ({ label, url }));
       let output = text ? { text, sources } : null;
+      if (output && profile) {
+        output.researchProfile = profile;
+        if (researchWasPartial(provider.output)) output.researchPartial = true;
+      }
       if (row.purpose === 'activation') {
         output = text ? { activated: true } : null;
       } else if (live && row.mode === 'build') {
@@ -697,6 +725,12 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const credits = row.purpose === 'activation' ? Number(row.reserved)
         : row.mode === 'image' ? 48 : modes[row.mode].charge;
       await settle(row.id, 'complete', credits, output, activityAt);
+    } else if (provider.status === 'IN_PROGRESS' && row.dispatch_input?.researchProfile && !cancel) {
+      const stage = currentResearchStage(await inference.stream(row.provider_job_id, row.endpoint_id).catch(() => null));
+      if (stage && stage !== row.dispatch_input.researchStage) await database(sql => sql`
+        update morphly_workspace.runs set dispatch_input = jsonb_set(dispatch_input, '{researchStage}', to_jsonb(${stage}::text))
+        where id = ${row.id} and status = 'submitted'
+      `);
     } else if (provider.status === 'IN_PROGRESS' && row.dispatch_input?.fastChat && !cancel) {
       const partial = streamedAnswer(await inference.stream(row.provider_job_id, row.endpoint_id).catch(() => null));
       if (partial) await database(sql => sql`
@@ -718,7 +752,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           ${partial ? modes.chat.charge : 0}, ${partial ? sql.json({ text: partial, stopped: true }) : null})`;
       });
     } else if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
-      await settle(row.id, provider.status === 'CANCELLED' ? 'cancelled' : 'failed');
+      const stopped = provider.status === 'CANCELLED';
+      await settle(row.id, stopped ? 'cancelled' : 'failed', 0, stopped ? null : researchFailure);
     }
   }
 
@@ -735,7 +770,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const [poll] = await database(sql => sql`
         update morphly_workspace.runs set preview_polled_at = now()
         where id = ${id} and status = 'submitted'
-          and (preview_polled_at is null or preview_polled_at < now() -
+          and (${cancel} or preview_polled_at is null or preview_polled_at < now() -
             (${row.dispatch_input?.fastChat ? 750 : 2000} * interval '1 millisecond'))
         returning id
       `);
@@ -778,7 +813,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         auth: authStatus.status === 'fulfilled' && authStatus.value ? 'ready' : 'unavailable',
         ...(live ? {
           live: true, modelConfigured: Boolean(hosted ? experiential : inference),
-          researchConfigured: Boolean(hosted ? experiential : inference?.canSearch),
+          researchConfigured: Boolean(hosted ? experiential : advancedResearch || inference?.canSearch),
           imageConfigured: false, checkoutEnabled: payments.enabled,
           ...(hosted ? { textProvider: 'experiential' } : inference ? { textProvider: 'runpod' } : {}),
         } : {}),

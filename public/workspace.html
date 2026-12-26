@@ -91,6 +91,15 @@
               <button type="button" id="start-model" class="auth-primary">Start model</button>
             </div>
             <form class="composer" id="composer">
+              <div class="research-options" id="research-options" hidden>
+                <label for="research-profile">Research mode</label>
+                <select id="research-profile">
+                  <option value="web">Web Search</option>
+                  <option value="deep">Deep Research</option>
+                  <option value="tor">Dark Web Research</option>
+                </select>
+                <small id="research-mode-note"></small>
+              </div>
               <div class="edit-status" id="edit-status" hidden>
                 <span role="status" id="edit-status-text">Send this revision as a new turn.</span>
                 <button class="text-button" type="button" id="cancel-edit">Cancel edit</button>

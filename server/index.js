@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { artifactHtml, buildPage } from '../public/artifact.js';
-import { modes } from '../public/modes.js';
+import { modes, researchModes } from '../public/modes.js';
 import { createAccounts } from './accounts.js';
 import { demoProvider, providerConfig } from './providers.js';
 import { HttpError, openWalletStore } from './wallet.js';
 import { features } from '../site/pages.mjs';
+import { localResearchClient } from './local-research.js';
 
 if (providerConfig.selected !== 'demo') {
   throw new Error('This build serves demo runs. Live provider dispatch requires the production controls in README.md.');
@@ -20,6 +21,8 @@ const accounts = createAccounts(wallet.accountDb);
 wallet.recoverDemoJobs();
 
 const pending = new Map();
+const localResearch = localResearchClient();
+const researchProgress = new Map();
 const staticFiles = new Map([
   ['/','workspace.html', 'text/html; charset=utf-8'],
   ['/privacy', 'privacy.html', 'text/html; charset=utf-8'],
@@ -99,6 +102,13 @@ function validatedRun(body, account) {
     throw new HttpError(400, 'The conversation ID is invalid.');
   }
   const { name, text } = body.attachment || {};
+  if (body.researchProfile !== undefined && (body.mode !== 'research' ||
+      typeof body.researchProfile !== 'string' || !Object.hasOwn(researchModes, body.researchProfile))) {
+    throw new HttpError(400, 'Choose a supported research mode.');
+  }
+  if (!localResearch && body.researchProfile && body.researchProfile !== 'web') {
+    throw new HttpError(503, 'Configure the local research service to use this mode.');
+  }
   if (body.attachment != null && (typeof name !== 'string' || !name || name.length > 120 || /[\x00-\x1f]/.test(name) ||
       typeof text !== 'string' || Buffer.byteLength(text) > 20000)) {
     throw new HttpError(400, 'Attach one text file of up to 20 KB.');
@@ -106,6 +116,7 @@ function validatedRun(body, account) {
   return {
     requestId: body.requestId, mode: body.mode, prompt: body.prompt.trim(),
     attachment: name ? { name, text } : null, threadId: account ? body.threadId : null,
+    ...(body.researchProfile && { researchProfile: body.researchProfile }),
   };
 }
 
@@ -120,22 +131,35 @@ function cookie(name, value, expires) {
 function startDemo(id, run) {
   const controller = new AbortController();
   pending.set(id, controller);
-  const timeout = setTimeout(() => controller.abort(), 10000);
+  const lookup = localResearch && run.mode === 'research';
+  if (lookup) researchProgress.set(id, 'preparing');
+  const timeout = setTimeout(() => controller.abort(), lookup ? 32_000 : 10_000);
   void (async () => {
     try {
-      const output = await demoProvider.run(run, controller.signal);
+      const output = lookup ? await localResearch(run, controller.signal, stage => researchProgress.set(id, stage))
+        : await demoProvider.run(run, controller.signal);
       wallet.finish(id, 'complete', output);
     } catch {
       try {
-        wallet.finish(id, 'failed');
+        wallet.finish(id, 'failed', lookup ? { researchFailed: true,
+          error: 'Research did not complete. Your reserved credits were returned.' } : null);
       } catch (error) {
         console.error('Unable to settle demo job', id, error.message);
       }
     } finally {
       clearTimeout(timeout);
       pending.delete(id);
+      researchProgress.delete(id);
     }
   })();
+}
+
+function localJob(owner, id) {
+  const job = wallet.getJob(owner, id);
+  if (job.output?.researchFailed) return { ...job, researchStage: 'failed' };
+  if (job.output?.researchProfile) return { ...job, researchStage: 'completed' };
+  const researchStage = researchProgress.get(id);
+  return researchStage ? { ...job, researchStage, streaming: true } : job;
 }
 
 async function handle(req, res) {
@@ -175,7 +199,8 @@ async function handle(req, res) {
       headers['Set-Cookie'] = cookie('morphly_session', session.token, 2592000);
     }
     const history = account && !url.searchParams.has('wallet') ? wallet.collectAccountHistory(owner) : null;
-    return json(res, 200, { account, history, wallet: wallet.snapshot(owner), provider: 'demo' }, headers);
+    return json(res, 200, { account, history, wallet: wallet.snapshot(owner), provider: 'demo',
+      ...(localResearch && { researchProfiles: Object.keys(researchModes) }) }, headers);
   }
   if (!path.startsWith('/api/')) throw new HttpError(404, 'Page unavailable.');
   if (!owner) throw new HttpError(401, 'Refresh Morphly to open your demo wallet.');
@@ -187,12 +212,12 @@ async function handle(req, res) {
     if (account && accounts.current(accountToken)?.id !== owner) throw new HttpError(401, 'Log in again to continue.');
     const { id, created } = wallet.reserve(owner, run, Boolean(account));
     if (created) startDemo(id, run);
-    return json(res, 202, { job: wallet.getJob(owner, id), wallet: wallet.snapshot(owner) });
+    return json(res, 202, { job: localJob(owner, id), wallet: wallet.snapshot(owner) });
   }
   const match = path.match(/^\/api\/jobs\/([a-f0-9-]+)(\/cancel)?$/i);
   if (match && uuid.test(match[1])) {
     const [, id, cancellation] = match;
-    const job = wallet.getJob(owner, id);
+    const job = localJob(owner, id);
     if (req.method === 'POST' && cancellation) {
       if (wallet.finish(id, 'cancelled')) pending.get(id)?.abort();
       return json(res, 200, { job: wallet.getJob(owner, id), wallet: wallet.snapshot(owner) });

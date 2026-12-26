@@ -6,6 +6,8 @@ Morphly is a local, credit-based AI workspace demo. The mobile home opens on the
 
 From this directory, run `npm ci` and `npm start` with Node.js 24 or later, then open [Morphly on localhost](http://127.0.0.1:4173/). The local demo uses SQLite and requires no provider credentials. Run `npm test` to check guest access, accounts, wallet settlement, Bachs signatures, and final-answer filtering.
 
+For the standalone public web and Tor research service, see the [local setup and API guide](research/README.md) and [test report](research/TEST-REPORT.md).
+
 ## Hosted workspace
 
 Open the [live Morphly workspace](https://ai.morphly.fun/) or the [admin dashboard](https://ai.morphly.fun/admin). The hosted API uses Supabase Auth and PostgreSQL. Guest demo runs are available only with live mode off.

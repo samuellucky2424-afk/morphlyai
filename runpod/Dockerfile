@@ -9,5 +9,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
 
 WORKDIR /opt/worker
 RUN /app/llama-server --version
-COPY model_manifest.py stage_model.py worker.py ./
+COPY model_manifest.py stage_model.py worker.py research_tool.py ./
 ENTRYPOINT ["/opt/morphly/bin/python", "-u", "/opt/worker/worker.py"]

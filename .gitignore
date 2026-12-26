@@ -1,10 +1,12 @@
 .data/
 .env
 .env.*
+!research/.env.example
 .vercel/
 node_modules/
 supabase/.temp/
 __pycache__/
+research/.venv/
 public/marketing-*.html
 public/robots.txt
 public/sitemap.xml

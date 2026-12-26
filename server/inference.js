@@ -1,4 +1,5 @@
 import { artifactThemes } from '../public/artifact.js';
+import { researchStages } from '../public/modes.js';
 
 const modelId = 'huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF';
 export const runpodJobTtlMs = 840000;
@@ -41,6 +42,44 @@ export function streamedAnswer(response) {
     return typeof partial === 'string' && partial.length <= 14000 && !partial.includes('<') && partial.length > latest.length
       ? partial : latest;
   }, '');
+}
+
+export function currentResearchStage(response) {
+  const chunks = Array.isArray(response) ? response : response?.stream ?? [response];
+  if (!Array.isArray(chunks)) return null;
+  const stages = Object.keys(researchStages);
+  return chunks.reduce((current, chunk) => {
+    const candidate = (chunk?.output ?? chunk)?.research_stage;
+    return stages.indexOf(candidate) > stages.indexOf(current) ? candidate : current;
+  }, null);
+}
+
+export function researchSources(output, profile) {
+  const sources = completion(output)?.research_sources;
+  if (!Array.isArray(sources)) return [];
+  return sources.slice(0, 8).flatMap((source, index) => {
+    if (typeof source?.url !== 'string' || source.url.length > 2048) return [];
+    try {
+      const url = new URL(source.url);
+      const onion = /^[a-z2-7]{56}\.onion$/.test(url.hostname);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+          url.port || onion !== (profile === 'tor') || !onion && url.hostname.endsWith('.onion')) return [];
+      return [{
+        citation: index + 1, label: String(source.label || url.hostname).slice(0, 180), url: url.href,
+        provider: String(source.provider || '').slice(0, 16), publishedAt: String(source.published_at || '').slice(0, 24),
+        retrievedAt: String(source.retrieved_at || '').slice(0, 40), evidence: String(source.evidence || '').slice(0, 24),
+      }];
+    } catch { return []; }
+  });
+}
+
+export function researchWasPartial(output) {
+  return completion(output)?.research_partial === true;
+}
+
+export function researchCompleted(output) {
+  const result = completion(output);
+  return result?.research_stage === 'completed' && Array.isArray(result.research_sources);
 }
 
 export function generatedImage(output) {
@@ -182,11 +221,14 @@ export function createInference({ key, endpoint, model = modelId, searchKey, tra
         }];
       });
     },
-    async submit({ mode, stream = false, ...context }) {
+    async submit({ mode, stream = false, researchProfile, ...context }) {
       const fastChat = mode === 'chat' && stream;
-      const messages = buildMessages({ mode, ...context, fastChat });
+      const messages = researchProfile ? [
+        { role: 'system', content: 'Morphly research request.' }, { role: 'user', content: context.prompt },
+      ] : buildMessages({ mode, ...context, fastChat });
       const result = await runpod('/run', {
-        input: { messages, deep_reasoning: mode === 'reason', ...(fastChat ? { fast_chat: true } : {}) },
+        input: { messages, deep_reasoning: mode === 'reason', ...(fastChat ? { fast_chat: true } : {}),
+          ...(researchProfile && { research_mode: researchProfile }) },
         // The first job on a worker includes the model copy and load.
         policy: { executionTimeout: 690000, ttl: runpodJobTtlMs },
       });

@@ -109,7 +109,7 @@ curl.exe --no-buffer http://127.0.0.1:8310/api/research `
 
 | Placement | Variables |
 | --- | --- |
-| Research API | `RESEARCH_TOKEN` (required, at least 24 characters), `DDGS_BACKEND` (defaults to `brave,yahoo`), optional `BRAVE_SEARCH_API_KEY`. |
+| Research API | `RESEARCH_TOKEN` (required, at least 24 characters), `DDGS_BACKEND` (defaults to `brave,yahoo`), optional `BRAVE_SEARCH_API_KEY`. To use the workspace's Brave key instead, set `RESEARCH_BRAVE_FALLBACK_ORIGIN` to the workspace HTTPS origin and set `RESEARCH_BRAVE_FALLBACK_TOKEN` to the same dedicated secret as `MORPHLY_RESEARCH_FALLBACK_TOKEN` on Vercel. |
 | Research API budgets | `RESEARCH_MAX_QUERIES` (default 4), `RESEARCH_REQUESTS_PER_MINUTE` (24 per process), `RESEARCH_TIMEOUT_SECONDS` (18), `RESEARCH_CONCURRENCY` (3 active requests and separate search/fetch concurrency budgets), `RESEARCH_CACHE_SECONDS` (300). |
 | Index and crawler | `ELASTICSEARCH_URL`, optional paired `ELASTICSEARCH_USERNAME` and `ELASTICSEARCH_PASSWORD`, optional `ONION_SOURCES_FILE`. The crawler also needs `TOR_SOCKS_URL`; Compose wires both services’ private addresses. |
 | Local workspace | `MORPHLY_LOCAL_RESEARCH_ORIGIN` and `MORPHLY_LOCAL_RESEARCH_TOKEN`. The local bridge accepts a loopback HTTP address. |

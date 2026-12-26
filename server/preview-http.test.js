@@ -71,3 +71,28 @@ test('Supabase readiness reports only component status on the protected deployme
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { status: 'unavailable', database: 'ready', auth: 'unavailable' });
 });
+
+test('the web fallback requires its service token and only forwards the public query', async () => {
+  const token = 'a'.repeat(40);
+  let sent;
+  const preview = createPreviewHandler({
+    env: { MORPHLY_ORIGIN: origin, MORPHLY_RESEARCH_FALLBACK_TOKEN: token, BRAVE_SEARCH_API_KEY: 'fixture-brave' },
+    async transport(url, options) {
+      sent = new URL(url);
+      assert.equal(options.headers['X-Subscription-Token'], 'fixture-brave');
+      assert.equal(options.headers.Authorization, undefined);
+      return Response.json({ web: { results: [{ title: 'Fixture', url: 'https://example.org/', description: 'Article' }] } });
+    },
+  });
+  const search = authorization => preview(new Request(origin + '/api/research/web-fallback', {
+    method: 'POST', headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify({ query: 'project alice@example.test', limit: 3 }),
+  }));
+  assert.equal((await search('Bearer invalid')).status, 401);
+  assert.equal(sent, undefined);
+  const response = await search('Bearer ' + token);
+  assert.equal(response.status, 200);
+  assert.equal(sent.searchParams.get('q'), 'project [redacted]');
+  assert.equal(sent.searchParams.get('count'), '3');
+  assert.deepEqual((await response.json()).results, [{ title: 'Fixture', url: 'https://example.org/', body: 'Article' }]);
+});

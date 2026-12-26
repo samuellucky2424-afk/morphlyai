@@ -23,7 +23,8 @@ from typing import Literal
 from ahmia import INDEX, index_auth, onion_sources, search_index
 from safety import clean, published, read_web, source_url, web_reader
 
-PRIVATE_TOKEN = re.compile(r"(?i)\b(?:sk[_-](?:live[_-]|test[_-])?|xpl_|rpa_|whsec_|bearer\s+)[a-z0-9._-]{12,}")
+PRIVATE_TOKEN = re.compile(r"(?i)\b(?:(?:sk[_-](?:live[_-]|test[_-])?|xpl_|rpa_|whsec_|bearer\s+)[a-z0-9._-]{12,}"
+                           r"|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})")
 DOMAIN = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True)
 
 
@@ -40,6 +41,14 @@ class Settings:
         if self.token and len(self.token) < 24:
             raise ValueError("RESEARCH_TOKEN needs at least 24 characters")
         self.brave = os.getenv("BRAVE_SEARCH_API_KEY", "")
+        self.brave_fallback_token = os.getenv("RESEARCH_BRAVE_FALLBACK_TOKEN", "")
+        self.brave_fallback_origin = os.getenv("RESEARCH_BRAVE_FALLBACK_ORIGIN", "").rstrip("/")
+        if self.brave_fallback_origin or self.brave_fallback_token:
+            origin = urlsplit(self.brave_fallback_origin)
+            if (len(self.brave_fallback_token) < 32 or origin.scheme != "https" or not origin.hostname
+                    or origin.username is not None or origin.password is not None
+                    or origin.path or origin.query or origin.fragment):
+                raise ValueError("The Brave fallback needs a protected HTTPS origin and token")
         self.elastic = os.getenv("ELASTICSEARCH_URL", "").rstrip("/")
         self.elastic_auth = index_auth() if self.elastic else None
         self.max_queries = integer("RESEARCH_MAX_QUERIES", 4, 1, 4)
@@ -174,6 +183,7 @@ class Retrieval:
             self.inflight.pop(key, None)
 
     async def regular(self, query, limit):
+        has_fallback = self.settings.brave or self.settings.brave_fallback_origin
         try:
             async with asyncio.timeout(8):
                 await self.ddgs_slots.acquire()
@@ -185,11 +195,20 @@ class Retrieval:
                 future.add_done_callback(self.finish_ddgs)
                 rows = await asyncio.shield(future)
             entries = self.web_entries(rows, "ddgs")
-            if entries or not self.settings.brave:
+            if entries or not has_fallback:
                 return entries
         except Exception:
-            if not self.settings.brave:
+            if not has_fallback:
                 raise
+        if not self.settings.brave:
+            response = await self.upstream.post(
+                self.settings.brave_fallback_origin + "/api/research/web-fallback",
+                json={"query": query, "limit": limit},
+                headers={"Authorization": "Bearer " + self.settings.brave_fallback_token},
+                timeout=6,
+            )
+            response.raise_for_status()
+            return self.web_entries(response.json().get("results", []), "brave")
         response = await self.upstream.get("https://api.search.brave.com/res/v1/web/search",
             params={"q": query, "count": min(limit, 8), "safesearch": "off"},
             headers={"X-Subscription-Token": self.settings.brave, "Accept": "application/json"})
@@ -300,7 +319,7 @@ def create_app(settings=None, factory=Retrieval):
                 onion = "ready" if check.status_code == 200 else "unavailable"
             except httpx.HTTPError:
                 onion = "unavailable"
-        return {"providers": {"ddgs": "configured", "brave": bool(settings.brave), "ahmia": onion},
+        return {"providers": {"ddgs": "configured", "brave": bool(settings.brave or settings.brave_fallback_origin), "ahmia": onion},
                 "active": engine.active, "requests": engine.started, "cache_hits": engine.cache_hits,
                 "errors": engine.errors, "max_queries": settings.max_queries, "timeout_seconds": settings.deadline}
 

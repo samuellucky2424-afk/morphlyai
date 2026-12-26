@@ -172,12 +172,17 @@ function startFrom(item) {
 }
 
 function chooseFromNavigation(id) {
+  const draft = promptInput.value;
   if (id === 'build') {
     const recent = Object.values(threads).reverse().find(thread => thread.mode === 'build');
     selectView(id, recent?.id || null, !recent);
-    return;
+  } else {
+    selectView(id);
   }
-  selectView(id);
+  if (id !== 'templates' && draft) {
+    promptInput.value = draft;
+    syncComposer();
+  }
 }
 
 function renderNavigation() {

@@ -1,4 +1,6 @@
+import { timingSafeEqual } from 'node:crypto';
 import { modes, researchModes } from '../public/modes.js';
+import { searchBrave } from './inference.js';
 
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -91,12 +93,30 @@ function trustedOrigins(env) {
   return new Set(origins.filter(value => typeof value === 'string' && value.startsWith('https://')));
 }
 
-export function createPreviewHandler({ demoProvider, cloud, env = process.env }) {
+export function createPreviewHandler({ demoProvider, cloud, env = process.env, transport = fetch }) {
   const origins = trustedOrigins(env);
+  const fallbackToken = env.MORPHLY_RESEARCH_FALLBACK_TOKEN;
+  const expectedResearchAuth = fallbackToken?.length >= 32 ? Buffer.from('Bearer ' + fallbackToken) : null;
   return async function preview(request) {
     try {
       const url = new URL(request.url);
       const route = url.pathname === '/api/gateway' ? url.searchParams.get('route') : url.pathname.slice(5);
+      if (route === 'research/web-fallback' && url.pathname.startsWith('/api/') && origins.has(url.origin)) {
+        if (!expectedResearchAuth || !env.BRAVE_SEARCH_API_KEY) throw new PreviewError(404, 'Endpoint unavailable.');
+        if (request.method !== 'POST') throw new PreviewError(405, 'Expected a search POST.');
+        const auth = Buffer.from(request.headers.get('authorization') || '');
+        if (auth.length !== expectedResearchAuth.length || !timingSafeEqual(auth, expectedResearchAuth)) {
+          throw new PreviewError(401, 'Authentication required.');
+        }
+        const body = await requestJson(request, 2048);
+        const query = typeof body?.query === 'string' ? body.query.trim() : '';
+        if (query.length < 2 || query.length > 350 || !Number.isInteger(body.limit) || body.limit < 1 || body.limit > 8) {
+          throw new PreviewError(400, 'Enter a bounded public search query.');
+        }
+        const results = await searchBrave(query, env.BRAVE_SEARCH_API_KEY, transport, body.limit).catch(() => null);
+        if (!results) throw new PreviewError(503, 'Web search provider unavailable.');
+        return send({ results: results.map(({ label, snippet, url, date }) => ({ title: label, body: snippet, url, page_age: date })) });
+      }
       if (['payments/webhook', 'payments/webhook/sandbox'].includes(route) &&
           (origins.has(url.origin) || url.origin === env.BACHS_WEBHOOK_ORIGIN)) {
         if (request.method !== 'POST') throw new PreviewError(405, 'Expected a webhook POST.');

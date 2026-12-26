@@ -166,6 +166,30 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await retrieval.close()
 
+    async def test_web_fallback_after_ddgs_returns_no_hits(self):
+        settings = Settings()
+        settings.brave = ""
+        settings.brave_fallback_origin = "https://workspace.example.test"
+        settings.brave_fallback_token = "s" * 40
+
+        def handle(request):
+            self.assertEqual(str(request.url), "https://workspace.example.test/api/research/web-fallback")
+            self.assertEqual(request.headers["Authorization"], "Bearer " + settings.brave_fallback_token)
+            self.assertNotIn("X-Subscription-Token", request.headers)
+            self.assertEqual(json.loads(request.content), {"query": "Tor Project", "limit": 5})
+            return httpx.Response(200, json={"results": [
+                {"title": "Tor Project", "url": "https://www.torproject.org/", "body": "Tor documentation"}
+            ]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            retrieval = Retrieval(settings, None, client)
+            try:
+                with patch.object(retrieval, "ddgs_text", return_value=[]):
+                    sources = await retrieval.regular("Tor Project", 5)
+            finally:
+                await retrieval.close()
+        self.assertEqual(sources[0]["provider"], "brave")
+
     async def test_redirect_is_checked_before_connecting_to_next_host(self):
         class Redirect:
             status = 302

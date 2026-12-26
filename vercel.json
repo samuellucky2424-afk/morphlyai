@@ -47,6 +47,7 @@
     { "source": "/api/referrals/code", "destination": "/api/gateway?route=referrals/code" },
     { "source": "/api/feedback", "destination": "/api/gateway?route=feedback" },
     { "source": "/api/health", "destination": "/api/gateway?route=health" },
+    { "source": "/api/research/web-fallback", "destination": "/api/gateway?route=research/web-fallback" },
     { "source": "/api/session", "destination": "/api/gateway?route=session" },
     { "source": "/api/model/start", "destination": "/api/gateway?route=model/start" },
     { "source": "/api/credits/:action", "destination": "/api/gateway?route=credits/:action" },

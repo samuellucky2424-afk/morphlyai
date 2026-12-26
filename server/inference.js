@@ -188,6 +188,34 @@ export function buildMessages({ mode, prompt, memory = [], history = [], sources
   ];
 }
 
+export async function searchBrave(prompt, searchKey, transport = fetch, count = 5) {
+  if (!searchKey) return null;
+  const query = prompt.replace(/\b(?:(?:sk[_-](?:live[_-]|test[_-])?|xpl_|rpa_|whsec_|bearer\s+)[a-z0-9._-]{12,}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/gi, '[redacted]');
+  const url = new URL('https://api.search.brave.com/res/v1/web/search');
+  url.searchParams.set('q', query.slice(0, 360));
+  url.searchParams.set('count', String(count));
+  url.searchParams.set('text_decorations', 'false');
+  url.searchParams.set('safesearch', 'off');
+  const response = await transport(url.href, {
+    headers: { Accept: 'application/json', 'X-Subscription-Token': searchKey },
+    redirect: 'error', signal: AbortSignal.timeout(4500),
+  });
+  if (!response.ok) throw new Error('Search provider unavailable.');
+  const result = await response.json();
+  return (Array.isArray(result.web?.results) ? result.web.results : []).slice(0, count).flatMap(source => {
+    let link;
+    try { link = new URL(source.url); } catch { return []; }
+    if (link.protocol !== 'https:' || link.username || link.password || link.href.length > 1500) return [];
+    return [{
+      label: String(source.title || link.hostname).slice(0, 180),
+      url: link.href,
+      snippet: String(source.description || '').slice(0, 380),
+      date: typeof source.page_age === 'string' && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(source.page_age)
+        ? source.page_age.slice(0, 10) : undefined,
+    }];
+  });
+}
+
 export function createInference({ key, endpoint, model = modelId, searchKey, transport = fetch }) {
   if (!key || !id.test(endpoint || '') || !model || model.length > 160) throw new Error('Invalid Runpod preview configuration.');
   async function runpod(path, body, target = endpoint, timeout = 7500) {
@@ -214,32 +242,7 @@ export function createInference({ key, endpoint, model = modelId, searchKey, tra
     endpoint,
     model,
     canSearch: Boolean(searchKey),
-    async search(prompt) {
-      if (!searchKey) return null;
-      const url = new URL('https://api.search.brave.com/res/v1/web/search');
-      url.searchParams.set('q', prompt.slice(0, 360));
-      url.searchParams.set('count', '5');
-      url.searchParams.set('text_decorations', 'false');
-      url.searchParams.set('safesearch', 'off');
-      const response = await transport(url.href, {
-        headers: { Accept: 'application/json', 'X-Subscription-Token': searchKey },
-        redirect: 'error', signal: AbortSignal.timeout(4500),
-      });
-      if (!response.ok) throw new Error('Search provider unavailable.');
-      const result = await response.json();
-      return (Array.isArray(result.web?.results) ? result.web.results : []).slice(0, 5).flatMap(source => {
-        let link;
-        try { link = new URL(source.url); } catch { return []; }
-        if (link.protocol !== 'https:' || link.username || link.password || link.href.length > 1500) return [];
-        return [{
-          label: String(source.title || link.hostname).slice(0, 180),
-          url: link.href,
-          snippet: String(source.description || '').slice(0, 380),
-          date: typeof source.page_age === 'string' && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(source.page_age)
-            ? source.page_age.slice(0, 10) : undefined,
-        }];
-      });
-    },
+    search: prompt => searchBrave(prompt, searchKey, transport),
     async submit({ mode, stream = false, researchProfile, ...context }) {
       const fastChat = mode === 'chat' && stream;
       const messages = researchProfile ? [

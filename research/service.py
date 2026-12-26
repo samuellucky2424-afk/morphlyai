@@ -47,7 +47,7 @@ class Settings:
         self.per_minute = integer("RESEARCH_REQUESTS_PER_MINUTE", 24, 1, 240)
         self.parallel = integer("RESEARCH_CONCURRENCY", 3, 1, 8)
         self.cache_seconds = integer("RESEARCH_CACHE_SECONDS", 300, 0, 1800)
-        self.backend = os.getenv("DDGS_BACKEND", "yahoo")
+        self.backend = os.getenv("DDGS_BACKEND", "brave,yahoo")
         self.hosts = {urlsplit(url).hostname for url in onion_sources()} if self.elastic else set()
 
 
@@ -191,13 +191,13 @@ class Retrieval:
             if not self.settings.brave:
                 raise
         response = await self.upstream.get("https://api.search.brave.com/res/v1/web/search",
-            params={"q": query, "count": min(limit, 8), "safesearch": "strict"},
+            params={"q": query, "count": min(limit, 8), "safesearch": "off"},
             headers={"X-Subscription-Token": self.settings.brave, "Accept": "application/json"})
         response.raise_for_status()
         return self.web_entries(response.json().get("web", {}).get("results", []), "brave")
 
     def ddgs_text(self, query, limit):
-        return DDGS(timeout=4).text(query, backend=self.settings.backend, max_results=limit, safesearch="on")
+        return DDGS(timeout=4).text(query, backend=self.settings.backend, max_results=limit, safesearch="off")
 
     def finish_ddgs(self, future):
         self.ddgs_slots.release()

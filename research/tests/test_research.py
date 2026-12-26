@@ -142,6 +142,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
         def handle(request):
             self.assertEqual(request.url.host, "api.search.brave.com")
+            self.assertEqual(request.url.params["safesearch"], "off")
             self.assertEqual(request.headers["X-Subscription-Token"], settings.brave)
             self.assertNotIn("authorization", request.headers)
             return httpx.Response(200, json={"web": {"results": [
@@ -151,6 +152,19 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             with patch("service.DDGS", side_effect=OSError("DDGS offline")):
                 sources = await Retrieval(settings, None, client).regular("Tor Project", 5)
         self.assertEqual(sources[0]["provider"], "brave")
+
+    async def test_ddgs_requests_safesearch_off(self):
+        settings = Settings()
+        async with httpx.AsyncClient() as client:
+            retrieval = Retrieval(settings, None, client)
+            try:
+                with patch("service.DDGS") as ddgs:
+                    retrieval.ddgs_text("Tor Project", 3)
+                    ddgs.return_value.text.assert_called_once_with(
+                        "Tor Project", backend=settings.backend, max_results=3, safesearch="off"
+                    )
+            finally:
+                await retrieval.close()
 
     async def test_redirect_is_checked_before_connecting_to_next_host(self):
         class Redirect:

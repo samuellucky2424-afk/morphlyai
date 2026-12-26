@@ -175,6 +175,7 @@ test('uses a fixed search endpoint and bounds the Runpod message and reasoning r
   assert.equal(sources.length, 1);
   assert.equal(sources[0].date, '2026-12-01');
   assert.equal(requests[0].url.pathname, '/res/v1/web/search');
+  assert.equal(requests[0].url.searchParams.get('safesearch'), 'off');
   assert.equal(await inference.submit({
     mode: 'reason', prompt: 'x'.repeat(6000), sources, memory: Array(6).fill('m'.repeat(500)),
     history: Array.from({ length: 8 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'h'.repeat(1300) })),

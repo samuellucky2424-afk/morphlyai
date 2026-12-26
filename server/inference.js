@@ -220,6 +220,7 @@ export function createInference({ key, endpoint, model = modelId, searchKey, tra
       url.searchParams.set('q', prompt.slice(0, 360));
       url.searchParams.set('count', '5');
       url.searchParams.set('text_decorations', 'false');
+      url.searchParams.set('safesearch', 'off');
       const response = await transport(url.href, {
         headers: { Accept: 'application/json', 'X-Subscription-Token': searchKey },
         redirect: 'error', signal: AbortSignal.timeout(4500),

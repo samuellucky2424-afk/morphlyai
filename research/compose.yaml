@@ -13,7 +13,7 @@ services:
       RESEARCH_TIMEOUT_SECONDS: ${RESEARCH_TIMEOUT_SECONDS:-18}
       RESEARCH_CONCURRENCY: ${RESEARCH_CONCURRENCY:-3}
       RESEARCH_CACHE_SECONDS: ${RESEARCH_CACHE_SECONDS:-300}
-      DDGS_BACKEND: ${DDGS_BACKEND:-yahoo}
+      DDGS_BACKEND: ${DDGS_BACKEND:-brave,yahoo}
     networks:
       web-egress:
         gw_priority: 1

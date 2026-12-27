@@ -73,12 +73,19 @@ async function request(route, params, signal) {
 }
 
 function renderGpuBudget(budget) {
-  el('gpu-budget-limit').value = (budget.limitCents / 100).toFixed(2);
-  el('gpu-budget-limit').disabled = false;
+  const unlimited = budget.limitCents === null;
+  const toggle = el('gpu-budget-unlimited');
+  toggle.checked = unlimited;
+  toggle.disabled = false;
+  const field = el('gpu-budget-limit');
+  field.value = unlimited ? '' : (budget.limitCents / 100).toFixed(2);
+  field.disabled = unlimited;
   el('gpu-budget-save').disabled = false;
-  el('gpu-budget-usage').textContent = money(budget.reservedMicros / 1e6, 'USD') +
-    ' reserved in the rolling daily window. Each job reserves up to ' + money(budget.perJobMicros / 1e6, 'USD', 3) +
-    '. Set $0 to pause new jobs.';
+  const reserved = money(budget.reservedMicros / 1e6, 'USD') + ' reserved in the rolling daily window.';
+  el('gpu-budget-usage').textContent = unlimited
+    ? 'No daily limit. ' + reserved
+    : reserved + ' Each job reserves up to ' + money(budget.perJobMicros / 1e6, 'USD', 3) +
+      '. Set $0 to pause new jobs.';
 }
 
 async function loadGpuBudget(signal) {
@@ -95,7 +102,10 @@ async function saveGpuBudget(event) {
   const field = el('gpu-budget-limit');
   const save = el('gpu-budget-save');
   const status = el('gpu-budget-status');
-  const limitCents = Math.round(field.valueAsNumber * 100);
+  const toggle = el('gpu-budget-unlimited');
+  const limitCents = toggle.checked ? null : Math.round(field.valueAsNumber * 100);
+  if (limitCents !== null && (!Number.isSafeInteger(limitCents) || !field.reportValidity())) return;
+  toggle.disabled = true;
   field.disabled = true;
   save.disabled = true;
   status.textContent = 'Saving…';
@@ -106,11 +116,12 @@ async function saveGpuBudget(event) {
     const result = await response.json();
     if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
     renderGpuBudget(result);
-    status.textContent = 'Daily GPU limit saved.';
+    status.textContent = result.limitCents === null ? 'Daily GPU cap disabled.' : 'Daily GPU limit saved.';
   } catch (error) {
     if (!accessError(error)) status.textContent = error.status ? error.message : 'Could not save the spending limit.';
   } finally {
-    field.disabled = false;
+    toggle.disabled = false;
+    field.disabled = toggle.checked;
     save.disabled = false;
   }
 }
@@ -507,6 +518,9 @@ el('trend-metric').addEventListener('change', updateChart);
 el('users-filter').addEventListener('change', () => { page = 1; void fetchRecords(); });
 el('credit-grant-form').addEventListener('submit', submitCreditGrant);
 el('gpu-budget-form').addEventListener('submit', saveGpuBudget);
+el('gpu-budget-unlimited').addEventListener('change', event => {
+  el('gpu-budget-limit').disabled = event.currentTarget.checked;
+});
 el('credit-grant-cancel').addEventListener('click', () => el('credit-grant').close());
 el('credit-grant').addEventListener('cancel', event => { if (savingGrant) event.preventDefault(); });
 el('prev-page').addEventListener('click', () => { page--; void fetchRecords(); });

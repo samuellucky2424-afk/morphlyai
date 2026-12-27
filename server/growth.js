@@ -66,8 +66,8 @@ export async function manageRunpodBudget(request, owner, database) {
   let limit;
   if (request.method === 'POST') {
     ({ limitCents: limit } = await requestJson(request, 512) ?? {});
-    if (!Number.isSafeInteger(limit) || limit < 0 || limit > 100000) {
-      throw new PreviewError(400, 'Enter a daily limit from $0 to $1,000.');
+    if (limit !== null && (!Number.isSafeInteger(limit) || limit < 0 || limit > 100000)) {
+      throw new PreviewError(400, 'Enter a daily limit from $0 to $1,000 or choose no daily limit.');
     }
   }
   return database(async sql => {

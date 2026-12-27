@@ -69,6 +69,9 @@
           </header>
           <form id="gpu-budget-form" class="gpu-budget">
             <label for="gpu-budget-limit">Daily GPU limit (USD)</label>
+            <label class="gpu-budget-option">
+              <input id="gpu-budget-unlimited" type="checkbox" disabled> No daily limit
+            </label>
             <div>
               <input id="gpu-budget-limit" type="number" min="0" max="1000" step="0.01" inputmode="decimal" required disabled>
               <button class="button" id="gpu-budget-save" disabled>Save limit</button>

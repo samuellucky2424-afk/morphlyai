@@ -9,12 +9,7 @@ const snapshotLifetimeMs = 7 * 86_400_000;
 const modelOutputLimit = 8000;
 const savedOutputLimit = 1500;
 const savedInputLimit = 1000;
-const defaultHosts = [
-  'registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org',
-  'github.com', 'codeload.github.com', 'raw.githubusercontent.com',
-  'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
-];
-const hostPattern = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const hostPattern = /^(?:\*\.)?(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 // Output goes to a file, so a background process that keeps it open cannot stall the request.
 export const commandWrapper = [
@@ -51,12 +46,20 @@ function clip(text, limit) {
 }
 
 export function allowedHosts(value) {
-  if (!value?.trim()) return defaultHosts;
   const hosts = [...new Set(value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean))];
   if (!hosts.length || hosts.length > 50 || !hosts.every(host => hostPattern.test(host))) {
-    throw new Error('MORPHLY_CODE_ALLOWED_HOSTS must list exact host names.');
+    throw new Error('MORPHLY_CODE_ALLOWED_HOSTS must list host names, each optionally starting with "*.".');
   }
   return hosts;
+}
+
+// Unset or "all" gives unrestricted access (Vercel's default); "none" blocks the
+// internet; a comma-separated list limits egress to those hosts.
+export function networkPolicy(value) {
+  const setting = value?.trim().toLowerCase();
+  if (!setting || setting === 'all') return 'allow-all';
+  if (setting === 'none') return 'deny-all';
+  return { allow: allowedHosts(value) };
 }
 
 // Conversation IDs come from the browser. Including the owner keeps two accounts out of one sandbox.
@@ -101,8 +104,7 @@ export function settledSteps(steps) {
 }
 
 export function createCodeTools({ env, search, loadSandbox = async () => (await import('@vercel/sandbox')).Sandbox }) {
-  const hosts = allowedHosts(env.MORPHLY_CODE_ALLOWED_HOSTS);
-  const networkPolicy = { allow: hosts };
+  const policy = networkPolicy(env.MORPHLY_CODE_ALLOWED_HOSTS);
   const tools = ['run_command', 'write_file', ...(search ? ['web_search'] : [])];
   const region = /^[a-z]{3}\d$/.test(env.VERCEL_REGION || '') ? env.VERCEL_REGION : undefined;
 
@@ -111,13 +113,13 @@ export function createCodeTools({ env, search, loadSandbox = async () => (await 
     let created = false;
     // The sandbox gets no environment variables or credentials.
     const sandbox = await Sandbox.getOrCreate({
-      name: sandboxName(owner, thread), networkPolicy, timeout: sandboxTimeoutMs, resources: { vcpus: 1 },
+      name: sandboxName(owner, thread), networkPolicy: policy, timeout: sandboxTimeoutMs, resources: { vcpus: 1 },
       persistent: true, keepLastSnapshots: { count: 1, expiration: snapshotLifetimeMs },
       ...(region && { region }), signal: AbortSignal.timeout(20000),
       async onCreate() { created = true; },
     });
     // A resumed sandbox keeps its saved policy, so apply the current one before each run.
-    if (first && !created) await sandbox.update({ networkPolicy }, { signal: AbortSignal.timeout(10000) });
+    if (first && !created) await sandbox.update({ networkPolicy: policy }, { signal: AbortSignal.timeout(10000) });
     return sandbox;
   }
 

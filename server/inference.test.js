@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import MarkdownIt from 'markdown-it';
 import { createAnswerFormatter } from '../public/answer-format.js';
-import { artifactHtml, buildPage, buildSummary, pageOutline, palettes, siteFiles } from '../public/artifact.js';
+import { artifactHtml, buildPage, buildSuggestions, buildSummary, needsBackend, pageOutline, palettes, siteFiles } from '../public/artifact.js';
 import { createZip } from '../public/zip.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
 import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
@@ -265,4 +265,15 @@ test('uses a fixed search endpoint and bounds the Runpod message and reasoning r
   assert.equal(policy.executionTimeout, 690000);
   assert.equal(policy.ttl, 840000);
   assert.equal(request.options.redirect, 'error');
+});
+
+test('suggests what to add to a website next', () => {
+  const page = generatedPage(['# site', 'title: Mama Tee', 'text: A kitchen.', '# features', 'title: Food', '- Jollof | Rice', '# cta', 'title: Visit',
+    '# next', '- Add your menu and prices. | What does each dish cost?', '- Add customer login | Who can log in?', '- Add party packages | How many guests?'].join('\n'));
+  assert.deepEqual(page.next, [['Add your menu and prices', 'What does each dish cost?'], ['Add party packages', 'How many guests?']]);
+  assert.deepEqual(buildSuggestions(page).map(([label]) => label), ['Add contact details', 'Add your menu and prices', 'Add party packages', 'Add customer reviews']);
+  assert.doesNotMatch(pageOutline(page) + artifactHtml(page) + siteFiles(page).map(file => file.content).join(''), /How many guests/);
+  assert.equal(buildSuggestions({ sections: [] }).length, 4);
+  for (const text of ['add login', 'users should sign up', 'connect a database', 'let people pay online']) assert.ok(needsBackend(text), text);
+  for (const text of ['a website for an accountant', 'change the sign colour', 'a bakery in Lagos']) assert.ok(!needsBackend(text), text);
 });

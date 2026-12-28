@@ -1,4 +1,4 @@
-import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
 import { answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, generatedImage, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer } from './inference.js';
@@ -10,6 +10,7 @@ import { requestJson, send, validateRun, PreviewError, uuid } from './preview-ht
 import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
 import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
 import { buildSummary } from '../public/artifact.js';
+import { createSitePictures, planPictures } from './site-pictures.js';
 import { claimSignupBonus, manageRunpodBudget, privateKey, promoEmail, requestNetwork } from './growth.js';
 
 const initialCredits = 8000;
@@ -94,6 +95,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         transport,
       })
     : null;
+  const sitePictures = live && inference ? createSitePictures({ inference, transport }) : null;
   const advancedResearch = live && !hosted && Boolean(inference) && env.MORPHLY_ADVANCED_RESEARCH === '1';
   const profiles = advancedResearch ? ['web', 'deep', ...(env.MORPHLY_RESEARCH_TOR === '1' ? ['tor'] : [])] : ['web'];
   const codeTools = live && !hosted && inference && env.MORPHLY_CODE === '1'
@@ -784,7 +786,77 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
   }
 
+  // Starts the photos for a finished page. Returns false when the page needs none, so it can settle at once.
+  async function startPictures(row, page, activityAt) {
+    if (!sitePictures) return false;
+    const prior = await database(async sql => {
+      const [table] = await sql`select to_regclass('morphly_workspace.site_pictures') is not null as ready`;
+      if (!table.ready) return null;
+      const [previous] = await sql`
+        select r.result->'artifact' as artifact
+        from morphly_workspace.run_history current
+        join morphly_workspace.run_history h on h.owner_id = current.owner_id and h.thread_id = current.thread_id
+        join morphly_workspace.runs r on r.id = h.run_id
+        where current.run_id = ${row.id} and h.run_id <> ${row.id} and r.status = 'complete' and r.result->'artifact' is not null
+        order by h.created_at desc limit 1
+      `;
+      return { page: previous?.artifact };
+    });
+    if (!prior) return false;
+    const { kept, wanted } = planPictures(page, prior.page);
+    if (Object.keys(kept).length) page.pictures = kept;
+    if (!wanted.length) return false;
+    // Only one poll can claim the page, so each photo is paid for once.
+    const [claimed] = await database(sql => sql`
+      update morphly_workspace.runs
+        set dispatch_input = dispatch_input || ${sql.json({ page, activityAt, startedAt: Date.now() })}
+      where id = ${row.id} and status = 'submitted' and dispatch_input->'page' is null returning id
+    `);
+    if (!claimed) return true;
+    const jobs = await sitePictures.submit(wanted);
+    await database(sql => sql`
+      update morphly_workspace.runs set dispatch_input = jsonb_set(dispatch_input, '{jobs}', ${sql.json(jobs)})
+      where id = ${row.id} and status = 'submitted'
+    `);
+    return true;
+  }
+
+  async function finishPictures(row, stop) {
+    const { page, activityAt } = row.dispatch_input;
+    const made = await sitePictures.collect(row.dispatch_input, stop);
+    if (!made) return;
+    const rows = Object.entries(made).map(([name, picture]) => ({ id: randomUUID(), name, ...picture }));
+    const pictures = { ...page.pictures, ...Object.fromEntries(rows.map(picture => [picture.name, picture.id])) };
+    if (Object.keys(pictures).length) page.pictures = pictures;
+    await database(async sql => {
+      const [settled] = await sql`
+        select morphly_workspace.settle_run(${row.id}, 'complete', ${modes.build.charge},
+          ${sql.json({ text: buildSummary(page), artifact: page })}) as applied
+      `;
+      if (!settled.applied) return;
+      if (activityAt) await sql`update morphly_workspace.runs set activity_at = ${activityAt} where id = ${row.id}`;
+      for (const picture of rows) await sql`
+        insert into morphly_workspace.site_pictures(id, owner_id, run_id, type, content)
+        values(${picture.id}, ${row.owner_id}, ${row.id}, ${picture.type}, ${picture.bytes})
+      `;
+    });
+  }
+
+  async function sendPicture(owner, id) {
+    const [picture] = await database(sql => sql`
+      select type, content from morphly_workspace.site_pictures where id = ${id} and owner_id = ${owner}
+    `);
+    if (!picture) throw new PreviewError(404, 'Picture unavailable.');
+    return new Response(picture.content, { headers: {
+      'Content-Type': picture.type, 'Cache-Control': 'private, max-age=86400, immutable', 'X-Content-Type-Options': 'nosniff',
+    } });
+  }
+
   async function reconcile(row, cancel) {
+    if (row.dispatch_input?.page && sitePictures) {
+      await finishPictures(row, cancel);
+      return;
+    }
     const profile = row.dispatch_input?.researchProfile;
     const researchFailure = provider => profile
       ? { researchFailed: true, error: researchFailureMessage(provider, profile) } : null;
@@ -821,6 +893,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         output = text ? { activated: true } : null;
       } else if (live && row.mode === 'build') {
         const artifact = generatedPage(text);
+        if (artifact && !cancel && await startPictures(row, artifact, activityTime(row, provider))) return;
         output = artifact ? { text: buildSummary(artifact), artifact } : null;
       } else if (live && row.mode === 'image') {
         const imageUrl = generatedImage(provider.output);
@@ -989,6 +1062,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         await database(sql => ensureWallet(sql, account.id));
         return payments.checkout(request, account.id);
       }
+      const picture = /^pictures\/([a-f0-9-]+)$/i.exec(route);
+      if (live && picture && uuid.test(picture[1]) && request.method === 'GET') return sendPicture(account.id, picture[1]);
       if (route === 'memory') return memory(request, account.id);
       if (route === 'jobs' && request.method === 'POST') return start(account.id, validateRun(await requestJson(request)), request.signal);
       const match = /^jobs\/([a-f0-9-]+)(\/cancel)?$/i.exec(route);

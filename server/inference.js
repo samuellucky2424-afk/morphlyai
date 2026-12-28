@@ -106,7 +106,7 @@ export function researchFailureMessage(provider, profile) {
 }
 
 export function generatedImage(output) {
-  const value = output?.image_url;
+  const value = output?.image_url ?? output?.result;
   if (typeof value !== 'string' || value.length > 2048) return null;
   try {
     const url = new URL(value);
@@ -127,19 +127,20 @@ export function buildMessages({ mode, prompt, memory = [], history = [], sources
     mode === 'build' ? [
       'You are a senior web designer and copywriter. Design a polished website for the business, or revise the supplied current page. For a revision, preserve unrelated copy and design choices and return the whole updated outline.',
       'Reply only with a page outline in the format below. Morphly turns it into a finished multi-page website with Home, Services, Work, About and Contact pages. Each block starts with "# " and its type. Fields are "key: value" lines. Items start with "- " and separate their parts with " | ". Write no code and no other text. Keep the whole outline under 650 words.',
-      '# site\ntitle: brand name\npages: several (write one only if the user asks for a one-page site or a landing page)\ntagline: what and where, 2-5 words\nstyle: ' + pageStyles.join(' or ') + '\ncolor: ' + Object.keys(palettes).join(' or ') + '\nlayout: ' + pageLayouts.join(' or ') + '\nicon: one icon name\nheadline: a specific promise in 4-9 words\ntext: 1-2 sentences\nbutton: main action\nbutton2: second action\npoints: short fact | short fact | short fact',
+      '# site\ntitle: brand name\npages: several (write one only if the user asks for a one-page site or a landing page)\ntagline: what and where, 2-5 words\nstyle: ' + pageStyles.join(' or ') + '\ncolor: ' + Object.keys(palettes).join(' or ') + '\nlayout: ' + pageLayouts.join(' or ') + '\nicon: one icon name\nphoto: what the main photo shows\nheadline: a specific promise in 4-9 words\ntext: 1-2 sentences\nbutton: main action\nbutton2: second action\npoints: short fact | short fact | short fact',
       'Then these blocks. Include features, about, values, steps and faq unless the user wants a one-page site. Add gallery for visual or creative work. Every block has a title line. Add a text line when it helps.',
       '# features\ntitle: ...\nnav: Services\n- service or feature name | one sentence | icon name\n(3, 4 or 6 items)',
-      '# about\ntitle: ...\ntext: 2-3 sentences\nicon: one icon name\npoints: detail | detail | detail',
+      '# about\ntitle: ...\ntext: 2-3 sentences\nicon: one icon name\nphoto: what this photo shows\npoints: detail | detail | detail',
       '# values\ntitle: ...\n- what the business stands for | one sentence | icon name\n(3 items)',
       '# steps\ntitle: ...\n- step | one sentence\n(3 items)',
-      '# gallery\ntitle: ...\n- project | detail | icon name\n(3 or 6 items)',
+      '# gallery\ntitle: ...\n- project | detail | icon name | what this photo shows\n(3 or 6 items, each with all four parts)',
       '# faq\ntitle: ...\n- question | answer\n(3 or 4 items)',
       'Use these only for details the user gave or that are on the current page: # prices with "- item | short description | price", # plans with "- plan | price | who it is for | included; included; included", # stats with "- value | label", # quotes with "- review | name", # chart with "- label | number", # contact with "- label | value".',
-      'End with # cta, with title, text and button lines.',
+      'After those blocks add # cta, with title, text and button lines. End with # next, which is advice for the owner and is not shown on the site:\n# next\n- request in 3-6 words that adds something useful | question asking for the details you need\n(3 items. Suggest what customers of this exact business look for and the site still lacks, such as prices, packages, opening hours, a team page or a new section. Start each request with a verb. Never suggest logins, online payments, online booking or anything else that needs a server.)',
       'Icon names: ' + iconNames.join(', ') + '.',
       'Choose the style, color and layout that suit the business, and follow any look the user asks for. midnight is a dark page. cover is a dark, dramatic opening.',
-      'Write concrete copy for this exact business and audience in the language of the request. Avoid filler such as "Welcome to our website". Describe the service without claims you cannot know. Never invent prices, free offers, statistics, customer numbers ("thousands of people"), reviews, awards, years of experience, certifications, guarantees, service areas, addresses, phone numbers, emails or links. Ask FAQ questions that can be answered without such facts. If the user gave no contact details, leave out # contact and let # cta invite people to get in touch.',
+      'Morphly makes a realistic photo from each photo description. Write 8-18 words that name the subject, the setting and the light, and make them fit this business and its place. Describe different scenes. Never put text, signs, logos, screens or a named person in a photo. Leave out all photo descriptions if the user wants no photos. When you revise a page, copy the photo descriptions exactly unless the user wants different photos.',
+      'Write concrete copy for this exact business and audience in the language of the request. Avoid filler such as "Welcome to our website". Describe the service without claims you cannot know. Never invent prices, free offers, statistics, customer numbers ("thousands of people"), reviews, awards, years of experience, certifications, guarantees, service areas, addresses, phone numbers, emails or links. Ask FAQ questions about how to order, book or prepare. Do not say whether the business delivers, has parking, takes certain payments or opens at certain times unless the user said so. If the user gave no contact details, leave out # contact and let # cta invite people to get in touch.',
     ].join('\n') : '',
     mode === 'code' ? [
       'You have a private Linux sandbox for this conversation with Node.js, Python and Git. Use the tools to run commands, write files and test your work. Files carry over between messages. Background processes might not.',
@@ -149,7 +150,7 @@ export function buildMessages({ mode, prompt, memory = [], history = [], sources
     mode !== 'build' ? 'For longer replies, use short Markdown headings, lists and fenced code blocks when they improve readability. Start with the answer and follow the format the user requests.' : '',
   ].filter(Boolean).join(' ');
   const context = [];
-  let remaining = 10500 - system.length - prompt.length - 16;
+  let remaining = (mode === 'build' ? 13000 : 10500) - system.length - prompt.length - 16;
   function addContext(label, value) {
     const text = label + JSON.stringify(value);
     if (text.length + 2 <= remaining) {
@@ -249,6 +250,11 @@ export function createInference({ key, endpoint, model = modelId, searchKey, tra
         // The first job on a worker includes the model copy and load.
         policy: { executionTimeout: 690000, ttl: runpodJobTtlMs },
       });
+      if (!id.test(result.id || '')) throw new Error('Runpod did not return a job ID.');
+      return result.id;
+    },
+    async picture(input, target) {
+      const result = await runpod('/run', { input, policy: { executionTimeout: 60000, ttl: 600000 } }, target);
       if (!id.test(result.id || '')) throw new Error('Runpod did not return a job ID.');
       return result.id;
     },

@@ -1,5 +1,5 @@
 import { modes, researchModes, researchStages, samplePrompt, suggestions, templates } from './modes.js';
-import { artifactHtml, buildPage, siteFiles } from './artifact.js';
+import { artifactHtml, buildPage, buildSuggestions, needsBackend, siteFiles } from './artifact.js';
 import { createZip } from './zip.js';
 import { parseTopUpAmount, quoteTopUp, topUpCreditStops, topUpExample } from './credits.js';
 import { enhancePrompt } from './prompt-enhancer.js';
@@ -90,6 +90,8 @@ let walletState = null;
 let busy = null;
 let currentArtifact = null;
 let projectFiles = [];
+const sitePhotos = {};
+let loadingPhotos = false;
 let projectFile = 'index.html';
 let enhancement = null;
 let editDraft = null;
@@ -325,6 +327,7 @@ function renderMessages(scroll) {
         message.append(button('Edit & resend', 'edit', 'text-button edit-message', () => {
           if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement, reattach: false };
           editDraft.continuing = false;
+          editDraft.idea = false;
           editDraft.reattach = Boolean(turn.attachmentName);
           enhancement = null;
           promptInput.value = turn.prompt || turn.text;
@@ -388,6 +391,10 @@ function renderMessages(scroll) {
         imageLink.append(image);
         message.append(imageLink);
       }
+      if (turn.artifact && thread.mode === 'build' && needsBackend(turn.prompt || '')) {
+        message.append(element('p', 'message-note', 'Login, saved data, bookings and online payments do not work on this site yet. Build makes the pages visitors see.'));
+      }
+      if (turn.artifact && !busy && thread.mode === 'build' && thread.turns.at(-1) === turn) message.append(renderSuggestions(turn.artifact));
       const actions = element('div', 'message-actions');
       actions.append(button('Copy', 'copy', 'text-button', () => copyText((turn.lead ? turn.lead + ' ' : '') + turn.text)));
       if (turn.truncated) {
@@ -395,6 +402,7 @@ function renderMessages(scroll) {
         if (!busy && thread.turns.at(-1) === turn) actions.append(button('Continue', null, 'text-button', () => {
           if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
           editDraft.continuing = true;
+          editDraft.idea = false;
           enhancement = null;
           clearAttachment();
           promptInput.value = 'Continue my last answer from where it stopped. Avoid repeating earlier text.\n\n' +
@@ -416,13 +424,17 @@ function renderMessages(scroll) {
     inner.append(message);
   }
   if (busy?.threadId === activeId) {
-    const liveRun = liveMode || previewModel && ['chat', 'reason', 'research'].includes(busy.request.mode);
     if (busy.steps?.length) inner.append(renderSteps(busy.steps));
-    const status = researchStages[busy.researchStage] || (busy.steps?.length ? 'Morphly is working…' : '') || (liveRun ? 'Waiting for the model…'
-      : busy.jobId ? 'Morphly is working…' : 'Starting demo run…');
-    inner.append(busy.partial
-      ? element('div', 'streaming-answer', busy.partial)
-      : element('p', 'pending-message', status));
+    if (busy.partial) inner.append(element('div', 'streaming-answer', busy.partial));
+    else {
+      const stage = researchStages[busy.researchStage];
+      const pending = element('p', 'pending-message');
+      const dots = element('span', 'typing-dots');
+      dots.setAttribute('aria-hidden', 'true');
+      dots.append(element('span'), element('span'), element('span'));
+      pending.append(dots, element('span', stage ? '' : 'sr-only', stage || 'Morphly is replying'));
+      inner.append(pending);
+    }
   }
   list.replaceChildren(inner);
   if (scroll) list.scrollTop = list.scrollHeight;
@@ -460,7 +472,12 @@ function linkResearchCitations(container, sources) {
 
 function showProjectFile(path) {
   projectFile = path;
-  el('source-code').textContent = projectFiles.find(file => file.path === path)?.content ?? '';
+  const content = projectFiles.find(file => file.path === path)?.content ?? '';
+  const image = typeof content === 'string' ? null : Object.values(sitePhotos).find(photo => photo.bytes === content);
+  el('source-code').textContent = image ? '' : content;
+  el('source-image').hidden = !image;
+  if (image) el('source-image').src = image.url;
+  el('copy-code').disabled = Boolean(image);
   let folder = '';
   el('file-list').replaceChildren(...projectFiles.flatMap(file => {
     const name = file.path.split('/').at(-1);
@@ -477,6 +494,58 @@ function showProjectFile(path) {
   }));
 }
 
+// Fills the composer instead of sending, because each idea needs details from the owner.
+function renderSuggestions(artifact) {
+  const box = element('div', 'next-ideas');
+  box.append(element('p', 'next-title', 'What should we add next?'));
+  for (const [label, question] of buildSuggestions(artifact)) {
+    const row = button(label, null, 'next-idea', () => {
+      if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
+      Object.assign(editDraft, { continuing: false, reattach: false, idea: true });
+      enhancement = null;
+      promptInput.value = label + ': ';
+      showError('');
+      syncComposer();
+      promptInput.focus();
+      promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+    });
+    row.append(element('small', '', question));
+    box.append(row);
+  }
+  return box;
+}
+
+async function loadPhotos(artifact, key) {
+  const missing = Object.values(artifact.pictures ?? {}).filter(id => !sitePhotos[id]);
+  if (!missing.length) return;
+  loadingPhotos = true;
+  await Promise.all(missing.map(async id => {
+    try {
+      const response = await fetch('/api/pictures/' + id, { signal: AbortSignal.timeout(20000) });
+      const extension = { 'image/jpeg': 'jpg', 'image/webp': 'webp' }[response.headers.get('content-type')];
+      if (!response.ok || !extension) return;
+      const blob = await response.blob();
+      const url = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+      sitePhotos[id] = { url, extension, bytes: new Uint8Array(await blob.arrayBuffer()) };
+    } catch { /* The page keeps its drawn artwork. */ }
+  }));
+  if (key !== renderedArtifact) return;
+  loadingPhotos = false;
+  showArtifact(artifact);
+  renderPreview();
+}
+
+function showArtifact(artifact) {
+  el('preview-frame').srcdoc = artifact ? artifactHtml(artifact, sitePhotos) : '';
+  projectFiles = artifact ? siteFiles(artifact, sitePhotos) : [];
+  showProjectFile('index.html');
+}
+
 function renderPreview() {
   const build = mode === 'build' && (!!activeId || forceBuild);
   el('preview').hidden = !build;
@@ -486,9 +555,9 @@ function renderPreview() {
   const key = JSON.stringify(currentArtifact);
   if (key !== renderedArtifact) {
     renderedArtifact = key;
-    el('preview-frame').srcdoc = currentArtifact ? artifactHtml(currentArtifact) : '';
-    projectFiles = currentArtifact ? siteFiles(currentArtifact) : [];
-    showProjectFile('index.html');
+    loadingPhotos = false;
+    showArtifact(currentArtifact);
+    if (currentArtifact) void loadPhotos(currentArtifact, key);
   }
   const code = previewTab === 'code';
   el('preview-tab').setAttribute('aria-pressed', String(!code));
@@ -497,7 +566,7 @@ function renderPreview() {
   el('preview-browser').hidden = !currentArtifact || code;
   el('preview-empty').hidden = !!currentArtifact;
   el('copy-code').hidden = !currentArtifact || !code;
-  el('download-site').disabled = !currentArtifact;
+  el('download-site').disabled = !currentArtifact || loadingPhotos;
   el('code-tab').disabled = !currentArtifact;
   el('code-output').hidden = !currentArtifact || !code;
 }
@@ -529,7 +598,7 @@ function syncComposer() {
   el('enhance-prompt').title = enhancement ? 'Restore your original draft' : 'Refine the draft in the composer';
   el('enhance-prompt').disabled = !hasText || Boolean(busy);
   el('edit-status').hidden = !editDraft;
-  el('edit-status-text').textContent = editDraft?.continuing ? 'Send to continue the previous answer.'
+  el('edit-status-text').textContent = editDraft?.idea ? 'Add your details, then send.' : editDraft?.continuing ? 'Send to continue the previous answer.'
     : editDraft?.reattach && !attachment ? 'Send this revision as a new turn. Reattach the file if needed.'
       : 'Send this revision as a new turn.';
   const ownRun = busy?.threadId === activeId;
@@ -579,7 +648,7 @@ function syncModelPanel(ready, featureAvailable) {
     label = activationBusy ? 'Starting…' : 'Check status';
   } else if (ready) {
     const remaining = Math.max(1, Math.ceil((Date.parse(modelState.activeUntil) - Date.now()) / 60000));
-    detail = hosted ? 'Usage is billed by token.' : busy ? 'Model active. The idle timer restarts after the reply.'
+    detail = hosted ? 'Usage is billed by token.' : busy ? 'Model active'
       : 'Model active · Sleeps in ' + remaining + ' min if idle.';
     if (!featureAvailable) detail += ' ' + modes[mode].label + ' is currently unavailable.';
     hideButton = true;
@@ -1444,7 +1513,7 @@ el('copy-code').addEventListener('click', () => {
   if (file) void copyText(file.content);
 });
 el('download-site').addEventListener('click', () => {
-  if (!currentArtifact) return;
+  if (!currentArtifact || loadingPhotos) return;
   const folder = currentArtifact.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'website';
   const files = projectFiles.map(file => ({ ...file, path: folder + '/' + file.path }));
   const address = URL.createObjectURL(new Blob([createZip(files)], { type: 'application/zip' }));

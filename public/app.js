@@ -630,7 +630,7 @@ function modelIsReady() {
 
 function syncModelPanel(ready, featureAvailable) {
   const start = el('start-model');
-  const minutes = modelState?.idleMinutes || 5;
+  const minutes = modelState?.idleMinutes || 15;
   const hosted = Boolean(modelState?.hosted);
   const starting = Boolean(!hosted && account && modelState?.available && !ready && modelState.state !== 'review' &&
     (activationBusy || modelState.state === 'starting'));

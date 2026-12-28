@@ -981,6 +981,8 @@ async function runJob(run) {
     if (job.status === 'complete' && thread) {
       thread.turns.push({ ...job.output, role: 'assistant', prompt: run.request.prompt, provider: job.provider });
       saveThreads();
+      // The next change applies to the new picture, not to the original upload.
+      if (job.output.picture && activeId === run.threadId) setImages([]);
     } else if (thread) {
       const text = job.status === 'review' ? 'The provider has yet to confirm the outcome. The credit hold is under review.'
         : job.status === 'cancelled' ? 'Run cancelled. Your reserved credits were returned.'

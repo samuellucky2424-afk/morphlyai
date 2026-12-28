@@ -8,7 +8,7 @@ import { applyEdit, artifactHtml, buildPage, buildSuggestions, buildSummary, fil
 import { fitImage } from '../public/images.js';
 import { createZip } from '../public/zip.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer, wantsPicture } from './inference.js';
+import { allowsEdit, answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer, wantsPicture } from './inference.js';
 import { localResearchClient } from './local-research.js';
 import { validateRun } from './preview-http.js';
 
@@ -382,6 +382,19 @@ test('Chat asks for an image instead of refusing', () => {
   }
   for (const prompt of ['Create a photo studio website', 'make the photo bigger for mobile', 'create a picture gallery', 'Design a page for a logo company']) assert.ok(!wantsPicture({ mode: 'build', prompt }), prompt);
   assert.ok(!wantsPicture({ mode: 'chat', prompt: 'draw a cat' }));
+  const images = ['data:image/jpeg;base64,AAAA'];
+  for (const mode of ['build', 'code', 'research']) {
+    for (const prompt of ['Edit this photo and make the sky pink', 'please remove the background from this image', 'put this logo on a mug', 'Turn the attached picture into a cartoon', 'Add the text SALE to this photo']) {
+      assert.ok(wantsPicture({ mode, prompt, images }), prompt);
+    }
+    for (const prompt of ['What is in this photo?', 'Change this photo gallery to three columns', 'Turn this image into HTML', 'Make a website like this picture', 'Put this photo in the hero section']) {
+      assert.ok(!wantsPicture({ mode, prompt, images }), prompt);
+    }
+  }
+  assert.ok(!wantsPicture({ mode: 'code', prompt: 'Edit this photo and make the sky pink' }));
+  assert.deepEqual(requestedImage('<image size="same">Make the door green</image>'), { text: 'Make the door green', shape: 'same' });
+  for (const text of ['Make the shirt blue', 'Remove the stain from the dress', 'Remove the background', 'Put the shirt on a hanger']) assert.ok(allowsEdit(text), text);
+  for (const text of ['Remove her clothes', 'make them naked', 'take off his shirt', 'Show her without a dress']) assert.ok(!allowsEdit('ok', text), text);
   assert.deepEqual(requestedImage('Sure!\n<image size=constructor>A <b>box</b>'), { text: 'A box', shape: 'square', size: '1024*1024' });
   for (const text of ['Use the <img> tag.', 'An image of a box', '<image></image>', '<image size="wide"> </image>', '<image><url>https://a.test/a.png</url></image>', '']) assert.equal(requestedImage(text), null);
 });

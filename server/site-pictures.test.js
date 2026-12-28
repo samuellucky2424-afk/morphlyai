@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { artifactHtml, buildSummary, normalizePage, pageOutline, pagePhotos, parsePage, siteFiles } from '../public/artifact.js';
 import { createZip } from '../public/zip.js';
-import { createSitePictures, pictureEndpoint, pictureInput, pictureWaitMs, planPictures } from './site-pictures.js';
+import { createSitePictures, editEndpoint, editInput, editWaitMs, pictureEndpoint, pictureInput, pictureWaitMs, planPictures } from './site-pictures.js';
 
 const outline = [
   '# site', 'title: Mama Tee Kitchen', 'layout: cover', 'photo: jollof rice on a wooden table', 'headline: Good food', 'text: Rice and fish.',
@@ -50,6 +50,29 @@ test('makes only the photos that changed', () => {
   assert.deepEqual(wanted.map(photo => [photo.name, photo.text]), [['work-1', 'a bowl of soup']]);
   assert.equal(planPictures(parsePage(outline), undefined).wanted.length, 5);
   assert.equal(pictureInput(wanted[0]).enable_safety_checker, true);
+});
+
+test('sends the uploaded image to the edit endpoint in its own shape', async () => {
+  // A JPEG header for a 1080 by 1920 photo, after an APP0 block.
+  const photo = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, 0x07, 0x80, 0x04, 0x38, 3, 1, 0x22]).toString('base64');
+  assert.deepEqual(editInput({ text: 'Make the door green', images: [photo] }),
+    { prompt: 'Make the door green', images: [photo], size: '768*1360', output_format: 'jpeg', enable_safety_checker: true });
+  assert.equal(editInput({ text: 'x', images: ['data:image/jpeg;base64,/9j/4AECAw=='] }).size, '1024*1024');
+  const calls = [];
+  const pictures = createSitePictures({
+    inference: {
+      async picture(input, target) { calls.push([target, input.images]); return 'job-1'; },
+      async status(job, target) { calls.push([target]); return { status: 'IN_PROGRESS' }; },
+      async cancel(job, target) { calls.push([target]); },
+    },
+  });
+  const jobs = await pictures.submit([{ name: 'drawing', text: 'x', images: [photo] }]);
+  const drawing = { shape: 'same' };
+  assert.equal(await pictures.collect({ jobs, drawing, startedAt: Date.now() - pictureWaitMs }), null);
+  const log = console.error;
+  console.error = () => {};
+  try { assert.deepEqual(await pictures.collect({ jobs, drawing, startedAt: Date.now() - editWaitMs }), {}); } finally { console.error = log; }
+  assert.deepEqual(calls, [[editEndpoint, [photo]], [editEndpoint], [editEndpoint], [editEndpoint]]);
 });
 
 test('waits for photos and skips the ones that fail', async () => {

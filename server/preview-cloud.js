@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, wantsPicture } from './inference.js';
+import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, wantsPicture } from './inference.js';
 import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
@@ -194,7 +194,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   async function readHistory(owner) {
     const history = await database(sql => sql`
-      select h.thread_id, h.prompt, h.attachment_name, c.title, r.id, r.mode, r.provider, r.status, r.result,
+      select h.thread_id, h.prompt, h.attachment_name, c.title, r.id, r.mode, r.provider, r.status,
+             case when r.status in ('complete', 'failed', 'cancelled') then r.result end as result,
              r.dispatch_input->>'researchStage' as research_stage
       from morphly_workspace.run_history h join morphly_workspace.conversations c
         on c.owner_id = h.owner_id and c.id = h.thread_id
@@ -373,7 +374,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   async function getRun(owner, id) {
     const [row] = await database(sql => sql`
-      select * from morphly_workspace.runs where owner_id = ${owner} and environment = ${environment} and id = ${id}
+      select *, case when status in ('complete', 'failed', 'cancelled') then result end as result
+      from morphly_workspace.runs where owner_id = ${owner} and environment = ${environment} and id = ${id}
     `);
     if (!row) throw new PreviewError(404, 'Run unavailable.');
     return row;
@@ -595,8 +597,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const providerJob = await (run.purpose === 'activation' ? inference.activate()
         : inference.submit({ ...run, ...prepared, ...(picture && { mode: 'chat', currentPage: null }), canDraw: Boolean(sitePictures), stream: fastChat, researchProfile,
           ...(toolToken && { code: { run: id, token: toolToken, tools: codeTools.tools, max_steps: maxCodeSteps } }) }));
+      // The model may ask to edit these images. The result column holds them until then, and finishing the run replaces them.
+      const canEdit = sitePictures && run.images && !researchProfile && (picture || ['chat', 'reason', 'code'].includes(run.mode));
       await database(sql => sql`
-        update morphly_workspace.runs set status = 'submitted', provider_job_id = ${providerJob}
+        update morphly_workspace.runs set status = 'submitted', provider_job_id = ${providerJob}, result = ${canEdit ? sql.json({ images: run.images }) : null}
         where id = ${id} and status in ('dispatching','unknown')
       `);
     } catch (error) {
@@ -859,6 +863,25 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return true;
   }
 
+  // The images to edit: the ones sent with this message, or else the last picture in the conversation.
+  async function editSource(row) {
+    return database(async sql => {
+      const [current] = await sql`
+        select h.prompt, h.thread_id, r.result->'images' as images
+        from morphly_workspace.runs r join morphly_workspace.run_history h on h.run_id = r.id where r.id = ${row.id}
+      `;
+      if (current.images) return current;
+      const [last] = await sql`
+        select p.type, p.content from morphly_workspace.run_history h
+        join morphly_workspace.runs r on r.id = h.run_id
+        join morphly_workspace.site_pictures p on p.run_id = r.id and p.id::text = r.result->>'picture'
+        where h.owner_id = ${row.owner_id} and h.thread_id = ${current.thread_id} and r.status = 'complete'
+        order by h.created_at desc limit 1
+      `;
+      return { prompt: current.prompt, images: last && ['data:' + last.type + ';base64,' + last.content.toString('base64')] };
+    });
+  }
+
   async function startDrawing(row, drawing, activityAt, steps = []) {
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs
@@ -866,9 +889,20 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       where id = ${row.id} and status = 'submitted' and dispatch_input->'drawing' is null returning id
     `);
     if (!claimed) return;
-    const jobs = await sitePictures.submit([{ name: 'drawing', text: drawing.text, size: drawing.size, exact: true }]);
+    let images;
+    if (drawing.shape === 'same') {
+      const source = await editSource(row);
+      images = source.images;
+      const error = !allowsEdit(source.prompt, drawing.text) ? 'Morphly cannot make this edit.'
+        : !images ? 'There is no image to edit. Add the image to your message and try again.' : null;
+      if (error) {
+        await settle(row.id, 'failed', 0, { error: error + ' Your reserved credits were returned.' }, activityAt);
+        return;
+      }
+    }
+    const jobs = await sitePictures.submit([{ name: 'drawing', text: drawing.text, size: drawing.size, exact: true, images }]);
     await database(sql => sql`
-      update morphly_workspace.runs set dispatch_input = jsonb_set(dispatch_input, '{jobs}', ${sql.json(jobs)})
+      update morphly_workspace.runs set result = null, dispatch_input = jsonb_set(dispatch_input, '{jobs}', ${sql.json(jobs)})
       where id = ${row.id} and status = 'submitted'
     `);
   }
@@ -888,7 +922,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     await database(async sql => {
       const [settled] = await sql`
         select morphly_workspace.settle_run(${row.id}, 'complete', ${charge},
-          ${sql.json({ text: 'Here is your image.', picture: id, drawing: { text: drawing.text, shape: drawing.shape }, ...(steps && { steps }) })}) as applied
+          ${sql.json({ text: drawing.shape === 'same' ? 'Here is your edited image.' : 'Here is your image.', picture: id, drawing: { text: drawing.text, shape: drawing.shape }, ...(steps && { steps }) })}) as applied
       `;
       if (!settled.applied) return;
       if (activityAt) await sql`update morphly_workspace.runs set activity_at = ${activityAt} where id = ${row.id}`;

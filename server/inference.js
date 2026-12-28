@@ -163,19 +163,33 @@ function editInstructions(page, edit) {
 const imageGuide = [
   'You can make images. When the user asks you to create, draw, generate or design a picture, photo, logo, poster or other image, do not say that you cannot and do not suggest other tools. Reply only with this line, which Morphly turns into the finished image:',
   '<image size="square">description</image>',
-  'size is square, wide or tall. Write 15-60 words in English that name the subject, setting, style, light and colors. Use quotation marks only around words the user asked to see written in the image, and use none otherwise. When the user asks for a change to an image you made, write the whole new description. Make one image per reply.',
-  'You cannot alter a photo the user attached. Say so and offer to make a new image like it. Never make sexual images or images of real people.',
+  'size is square, wide or tall. Write 15-60 words in English that name the subject, setting, style, light and colors. Use quotation marks only around words the user asked to see written in the image, and use none otherwise. Make one image per reply.',
+  'When the user wants an attached photo changed, restyled, combined or used in a new picture, or wants a change to the last image you made, use size="same". Morphly then edits that picture itself, so write only an instruction that says what to change and what to keep, for example <image size="same">Replace the background with a plain white studio wall. Keep the shoes, their colors and the angle the same.</image>',
+  'Call several attached photos image 1, image 2 and image 3. Use the other sizes only for a new picture that needs none of these photos. When the user asks a question about a photo, answer it in words.',
+  'Never make sexual or revealing images, never undress anyone, never make new images of real people, and never edit a photo to deceive, such as a changed ID, receipt or bank record or a real person shown doing something they did not do. Refuse these in one sentence.',
   'Use this only when the user wants an image made. Answer everything else in the usual way.',
 ].join('\n');
 const pictureRequest = /^(?:(?:please|kindly|hi|hello|hey|ok|okay|now|can you|could you|will you|i want you to|i need you to|help me(?: to)?)[,\s]+)*(?:(?:generate|create|make|design|produce|render)\s+(?:me\s+)?(?!(?:the|this|that|these|those|my|our|your|sure|it)\b)(?:(?:an?|another|one|some|two|three)\s+)?(?:[\w-]+\s+){0,4}?(?:image|picture|photo|photograph|logo|poster|illustration|drawing|artwork|painting|portrait|wallpaper|flyer|banner)s?\b|(?:draw|paint|sketch|illustrate)\s+)/i;
 const pictureChange = /^(?:(?:please|now|ok|okay|can you|could you)[,\s]+)*(?:make|change|turn|add|remove|try|another|again|use|put|give|replace|redo)\b/i;
+// A change to the attached photo itself, and not to a page or program that uses it.
+const photoEdit = /^(?:(?:please|kindly|hi|hello|hey|ok|okay|now|can you|could you|will you|i want you to|i need you to|help me(?: to)?)[,\s]+)*(?:edit|change|make|turn|transform|convert|remove|erase|delete|add|put|place|replace|swap|blur|crop|retouch|enhance|improve|restore|sharpen|brighten|lighten|darken|colou?ri[sz]e|recolou?r|clean|fix|combine|merge|give|redraw|restyle)\b[^]*\b(?:this|these|attached|uploaded)\s+(?:\w+\s+)?(?:image|picture|photo|photograph|pic|logo|poster|flyer|drawing|portrait|selfie)s?\b/i;
+const otherWork = /\b(?:web\s?sites?|sites?|web\s?pages?|pages?|sections?|gallery|hero|header|footer|menu|slider|carousel|button|html|css|code|script|program|app|component|function|table|spreadsheet)\b/i;
 const pageWords = /\b(?:web\s?sites?|sites?|web\s?pages?|pages?|sections?|gallery|hero|header|footer|menu|slider|carousel|background|button|heading)\b/i;
 
 // Build, Code and Research start other work, so a request for a picture is recognised before that work begins.
-export function wantsPicture({ mode, prompt, edit }, afterPicture = false) {
+export function wantsPicture({ mode, prompt, edit, images }, afterPicture = false) {
   if (!['build', 'code', 'research'].includes(mode) || edit) return false;
+  if (images && otherWork.test(prompt)) return false;
+  if (images && photoEdit.test(prompt)) return true;
   if (mode === 'build' && pageWords.test(prompt)) return false;
   return pictureRequest.test(prompt) || afterPicture && prompt.length < 300 && pictureChange.test(prompt);
+}
+
+// The edit endpoint documents no safety checker, so requests like these stop here.
+const unsafeEdit = /\b(?:nud(?:e|es|ity|ify)|naked|topless|shirtless|undress\w*|unclothe\w*|nsfw|porn\w*|sex(?:y|ual\w*)?|erotic\w*|lingerie|underwear|bikinis?|see[- ]through|nipples?|genital\w*|strip(?:ped)?\s+(?:her|him|them|off|naked))\b|\b(?:remove|take\s+off|without|no)\s+(?:(?:all|any|a|an|of|the|her|his|their|my|this|that)\s+){0,3}(?:clothes|clothing|dress|shirt|blouse|top|bra|pants|trousers|skirt|outfit)\b/i;
+
+export function allowsEdit(...texts) {
+  return !texts.some(text => unsafeEdit.test(text));
 }
 
 const imageSizes = { square: '1024*1024', wide: '1280*720', tall: '720*1280' };
@@ -184,6 +198,7 @@ const imageSizes = { square: '1024*1024', wide: '1280*720', tall: '720*1280' };
 export function requestedImage(answer) {
   const [, size = '', body] = /<image\s+size\s*=\s*["']?(\w+)["']?\s*>([\s\S]+?)(?:<\/image>|$)/i.exec(answer) ?? [];
   const text = body?.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1200);
+  if (text && size.toLowerCase() === 'same') return { text, shape: 'same' };
   const shape = Object.hasOwn(imageSizes, size.toLowerCase()) ? size.toLowerCase() : 'square';
   return text ? { text, shape, size: imageSizes[shape] } : null;
 }
@@ -335,7 +350,7 @@ export function createInference({ key, endpoint, model = modelId, searchKey, tra
       return result.id;
     },
     async picture(input, target) {
-      const result = await runpod('/run', { input, policy: { executionTimeout: 60000, ttl: 600000 } }, target);
+      const result = await runpod('/run', { input, policy: { executionTimeout: 60000, ttl: 600000 } }, target, input.images ? 20000 : 7500);
       if (!id.test(result.id || '')) throw new Error('Runpod did not return a job ID.');
       return result.id;
     },

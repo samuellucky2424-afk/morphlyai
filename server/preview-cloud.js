@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, wantsPicture } from './inference.js';
 import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
@@ -512,9 +512,20 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   async function dispatch(owner, id, run) {
-    const researchProfile = run.mode === 'research' && advancedResearch ? run.researchProfile ?? 'web' : null;
+    let researchProfile = run.mode === 'research' && advancedResearch ? run.researchProfile ?? 'web' : null;
     let prepared = { sources: [] };
+    let picture = false;
     try {
+      if (sitePictures && !hosted && run.purpose !== 'activation' && ['build', 'code', 'research'].includes(run.mode)) {
+        const [last] = await database(sql => sql`
+          select r.result->'drawing' is not null as drawn
+          from morphly_workspace.run_history h join morphly_workspace.runs r on r.id = h.run_id
+          where h.owner_id = ${owner} and h.thread_id = ${run.threadId} and h.environment = ${environment} and r.status = 'complete'
+          order by h.created_at desc, r.id desc limit 1
+        `);
+        picture = wantsPicture(run, last?.drawn);
+        if (picture) researchProfile = null;
+      }
       if (researchProfile && researchHealth) {
         const health = await transport(new URL('/api/health', researchHealth), {
           redirect: 'error', signal: AbortSignal.timeout(3500),
@@ -533,7 +544,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         // Keep completed live turns and skip copies of the old Chat demo template.
         const history = await sql`
           select h.prompt, h.attachment_name, r.result->>'text' as answer,
-            case when ${run.mode} = 'build' then r.result->'artifact' end as artifact
+            case when ${run.mode} = 'build' then r.result->'artifact' end as artifact, r.result->'drawing' as drawing
           from morphly_workspace.run_history h join morphly_workspace.runs r on r.id = h.run_id
           where h.owner_id = ${owner} and h.thread_id = ${run.threadId}
             and (h.environment = ${environment} or (${live} and h.environment = 'sandbox'))
@@ -547,7 +558,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           history: history.reverse().flatMap(row => [
             { role: 'user', content: row.prompt.slice(0, 1300) +
               (row.attachment_name ? '\n[Attached to this earlier message: ' + row.attachment_name + ']' : '') },
-            { role: 'assistant', content: row.answer.slice(0, 1300) },
+            { role: 'assistant', content: row.drawing ? '<image size="' + row.drawing.shape + '">' + row.drawing.text + '</image>' : row.answer.slice(0, 1300) },
           ]),
         };
       });
@@ -555,8 +566,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         await settle(id, 'failed', 0, { error: 'That part is no longer on the page. Click the part again. Your reserved credits were returned.' });
         return;
       }
-      prepared.sources = !hosted && run.mode === 'research' && !advancedResearch ? await inference.search(run.prompt) : [];
-      if (!hosted && run.mode === 'research' && !advancedResearch && !prepared.sources?.length) {
+      prepared.sources = !hosted && run.mode === 'research' && !advancedResearch && !picture ? await inference.search(run.prompt) : [];
+      if (!hosted && run.mode === 'research' && !advancedResearch && !picture && !prepared.sources?.length) {
         await settle(id, 'failed', 0, { error: 'Web Research found no usable sources. Your reserved credits were returned.' });
         return;
       }
@@ -565,12 +576,13 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       return;
     }
     const fastChat = live && !hosted && run.mode === 'chat' && run.purpose !== 'activation';
-    const toolToken = run.mode === 'code' ? randomBytes(32).toString('hex') : null;
+    const toolToken = run.mode === 'code' && !picture ? randomBytes(32).toString('hex') : null;
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
         dispatch_input = ${sql.json({ sources: prepared.sources, sentAt: Date.now(), fastChat,
           ...(researchProfile && { researchProfile, researchStage: 'preparing' }),
           ...(run.edit && { edit: run.edit, base: prepared.currentPage }),
+          ...(picture && { picture }),
           ...(toolToken && { toolHash: toHash(toolToken), codeSteps: [] }) })}
       where id = ${id} and status = 'reserved' returning id
     `);
@@ -581,7 +593,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
     try {
       const providerJob = await (run.purpose === 'activation' ? inference.activate()
-        : inference.submit({ ...run, ...prepared, stream: fastChat, researchProfile,
+        : inference.submit({ ...run, ...prepared, ...(picture && { mode: 'chat', currentPage: null }), canDraw: Boolean(sitePictures), stream: fastChat, researchProfile,
           ...(toolToken && { code: { run: id, token: toolToken, tools: codeTools.tools, max_steps: maxCodeSteps } }) }));
       await database(sql => sql`
         update morphly_workspace.runs set status = 'submitted', provider_job_id = ${providerJob}
@@ -795,7 +807,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const steps = settledSteps(current.steps);
     const supported = codeCompleted(provider.output);
     const text = provider.status === 'COMPLETED' && supported ? finalAnswer(provider.output) : '';
-    if (text) {
+    const drawing = sitePictures && requestedImage(text);
+    if (drawing) {
+      await startDrawing(row, drawing, activityTime(row, provider), steps);
+    } else if (text) {
       await settle(row.id, 'complete', modes.code.charge, { text, steps,
         ...(answerLimitReached(provider.output, 'code') && { truncated: true }) }, activityTime(row, provider));
     } else if (provider.status === 'CANCELLED') {
@@ -844,6 +859,46 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return true;
   }
 
+  async function startDrawing(row, drawing, activityAt, steps = []) {
+    const [claimed] = await database(sql => sql`
+      update morphly_workspace.runs
+        set dispatch_input = dispatch_input || ${sql.json({ drawing, activityAt, startedAt: Date.now(), ...(steps.length && { drawingSteps: steps }) })}
+      where id = ${row.id} and status = 'submitted' and dispatch_input->'drawing' is null returning id
+    `);
+    if (!claimed) return;
+    const jobs = await sitePictures.submit([{ name: 'drawing', text: drawing.text, size: drawing.size, exact: true }]);
+    await database(sql => sql`
+      update morphly_workspace.runs set dispatch_input = jsonb_set(dispatch_input, '{jobs}', ${sql.json(jobs)})
+      where id = ${row.id} and status = 'submitted'
+    `);
+  }
+
+  async function finishDrawing(row, stop) {
+    const { drawing, activityAt, drawingSteps: steps } = row.dispatch_input;
+    // A picture alone costs the same as a Chat message, whichever mode it was asked in.
+    const charge = steps || !['code', 'research', 'build'].includes(row.mode) ? modes[row.mode].charge : modes.chat.charge;
+    const made = await sitePictures.collect(row.dispatch_input, stop);
+    if (!made) return;
+    if (!made.drawing) {
+      await settle(row.id, stop ? 'cancelled' : 'failed', 0, stop ? null
+        : { error: 'The image could not be made. Try describing it another way. Your reserved credits were returned.' }, activityAt);
+      return;
+    }
+    const id = randomUUID();
+    await database(async sql => {
+      const [settled] = await sql`
+        select morphly_workspace.settle_run(${row.id}, 'complete', ${charge},
+          ${sql.json({ text: 'Here is your image.', picture: id, drawing: { text: drawing.text, shape: drawing.shape }, ...(steps && { steps }) })}) as applied
+      `;
+      if (!settled.applied) return;
+      if (activityAt) await sql`update morphly_workspace.runs set activity_at = ${activityAt} where id = ${row.id}`;
+      await sql`
+        insert into morphly_workspace.site_pictures(id, owner_id, run_id, type, content)
+        values(${id}, ${row.owner_id}, ${row.id}, ${made.drawing.type}, ${made.drawing.bytes})
+      `;
+    });
+  }
+
   async function finishPictures(row, stop) {
     const { page, activityAt } = row.dispatch_input;
     const made = await sitePictures.collect(row.dispatch_input, stop);
@@ -876,6 +931,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   async function reconcile(row, cancel) {
+    if (row.dispatch_input?.drawing && sitePictures) {
+      await finishDrawing(row, cancel);
+      return;
+    }
     if (row.dispatch_input?.page && sitePictures) {
       await finishPictures(row, cancel);
       return;
@@ -895,7 +954,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       }
       return;
     }
-    if (row.mode === 'code' && ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
+    if (row.mode === 'code' && !row.dispatch_input?.picture && ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
       await finishCode(row, provider);
       return;
     }
@@ -903,6 +962,11 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const text = finalAnswer(provider.output);
       if (profile && (!text || !researchCompleted(provider.output))) {
         await settle(row.id, 'failed', 0, researchFailure(provider));
+        return;
+      }
+      const drawing = sitePictures && text && row.purpose !== 'activation' && !row.dispatch_input?.edit && requestedImage(text);
+      if (drawing && !cancel) {
+        await startDrawing(row, drawing, activityTime(row, provider));
         return;
       }
       const sources = profile ? researchSources(provider.output, profile)
@@ -914,7 +978,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       }
       if (row.purpose === 'activation') {
         output = text ? { activated: true } : null;
-      } else if (live && row.mode === 'build') {
+      } else if (live && row.mode === 'build' && !row.dispatch_input?.picture) {
         const { base, edit } = row.dispatch_input ?? {};
         const artifact = edit ? applyEdit(base, edit, text) : generatedPage(text);
         if (artifact && !cancel && await startPictures(row, artifact, activityTime(row, provider))) return;
@@ -936,6 +1000,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       }
       const activityAt = activityTime(row, provider);
       const credits = row.purpose === 'activation' ? Number(row.reserved)
+        : row.dispatch_input?.picture ? modes.chat.charge
         : row.mode === 'image' ? 48 : modes[row.mode].charge;
       await settle(row.id, 'complete', credits, output, activityAt);
     } else if (provider.status === 'IN_PROGRESS' && row.dispatch_input?.researchProfile && !cancel) {

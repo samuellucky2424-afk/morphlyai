@@ -8,7 +8,7 @@ import { applyEdit, artifactHtml, buildPage, buildSuggestions, buildSummary, fil
 import { fitImage } from '../public/images.js';
 import { createZip } from '../public/zip.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer, wantsPicture } from './inference.js';
 import { localResearchClient } from './local-research.js';
 import { validateRun } from './preview-http.js';
 
@@ -367,4 +367,21 @@ test('an edit to one part leaves the rest of the page alone', () => {
   const [system, ...rest] = buildMessages({ ...run, currentPage: page, edit: part });
   assert.match(system.content, /Reply only with the "Selected part"[\s\S]*clicked the item "Suya"[\s\S]*its heading/);
   assert.match(rest.at(-1).content, /Selected part \(Services › Suya › heading\):\n# features\n/);
+});
+
+test('Chat asks for an image instead of refusing', () => {
+  const run = { mode: 'chat', prompt: 'Generate an image of a brown box' };
+  assert.match(buildMessages({ ...run, canDraw: true })[0].content, /You can make images/);
+  for (const other of [run, { ...run, mode: 'build', canDraw: true }]) assert.doesNotMatch(buildMessages(other)[0].content, /You can make images/);
+  assert.deepEqual(requestedImage('<image size="wide">A brown box\non a scale</image>'), { text: 'A brown box on a scale', shape: 'wide', size: '1280*720' });
+  for (const mode of ['build', 'code', 'research']) {
+    for (const prompt of ['Generate an image of a brown package box on a scale', 'please draw a cat', 'can you create a logo for Mama Tee', 'Make me a birthday flyer']) assert.ok(wantsPicture({ mode, prompt }), prompt);
+    for (const prompt of ['What is the best image format?', 'make it blue', 'Write a script that resizes photos', 'Find the history of photography']) assert.ok(!wantsPicture({ mode, prompt }), prompt);
+    assert.ok(wantsPicture({ mode, prompt: 'make it blue' }, true));
+    assert.ok(!wantsPicture({ mode, prompt: 'What does it weigh?' }, true));
+  }
+  for (const prompt of ['Create a photo studio website', 'make the photo bigger for mobile', 'create a picture gallery', 'Design a page for a logo company']) assert.ok(!wantsPicture({ mode: 'build', prompt }), prompt);
+  assert.ok(!wantsPicture({ mode: 'chat', prompt: 'draw a cat' }));
+  assert.deepEqual(requestedImage('Sure!\n<image size=constructor>A <b>box</b>'), { text: 'A box', shape: 'square', size: '1024*1024' });
+  for (const text of ['Use the <img> tag.', 'An image of a box', '<image></image>', '<image size="wide"> </image>', '<image><url>https://a.test/a.png</url></image>', '']) assert.equal(requestedImage(text), null);
 });

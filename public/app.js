@@ -401,6 +401,12 @@ function renderMessages(scroll) {
       if (turn.researchPartial) message.append(element('p', 'message-note', 'Some searches did not complete.'));
       const drawing = turn.artwork ? localArtwork(turn.artwork) : null;
       if (drawing) message.append(drawing);
+      if (/^[0-9a-f-]{36}$/.test(turn.picture || '')) {
+        const image = picture('/api/pictures/' + turn.picture, turn.drawing?.text || turn.prompt);
+        image.className = 'artwork';
+        image.loading = 'lazy';
+        message.append(image);
+      }
       if (typeof turn.imageUrl === 'string' && turn.imageUrl.startsWith('https://image.runpod.ai/')) {
         const imageLink = element('a');
         const image = element('img', 'artwork');
@@ -442,6 +448,12 @@ function renderMessages(scroll) {
         if (question?.attachmentName?.startsWith('Editing: ') && !part) showError('Click the part in the preview again to change it.');
         else if (/(?:^|, )\d image/.test(question?.attachmentName || '') && !earlier) showError('Attach the image again to ask about it.');
         else submitRun(turn.prompt, null, earlier, part);
+      }));
+      if (turn.picture) actions.append(button('Download image', 'download', 'text-button', () => {
+        const download = element('a');
+        download.href = '/api/pictures/' + turn.picture;
+        download.download = 'morphly-image.jpg';
+        download.click();
       }));
       if (drawing) actions.append(button('Download PNG', 'download', 'text-button', () => {
         const download = element('a');

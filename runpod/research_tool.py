@@ -92,7 +92,7 @@ def retrieval_events(mode, queries):
         origin + "/api/research",
         data=json.dumps({"mode": mode, "queries": queries, "limit": 7 if mode == "deep" else 5}, ensure_ascii=False).encode(),
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                 "Accept": "application/x-ndjson"},
+                 "Accept": "application/x-ndjson", "User-Agent": "MorphlyResearch/1.0"},
     )
     with opener.open(request, timeout=31) as response:
         for _ in range(20):

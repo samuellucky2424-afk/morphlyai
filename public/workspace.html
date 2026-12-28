@@ -110,8 +110,9 @@
                 <span data-icon="paperclip"></span><span id="attachment-name"></span>
                 <button type="button" class="icon-button" id="remove-attachment" aria-label="Remove attachment" data-icon="close"></button>
               </div>
+              <div class="image-chips" id="image-chips" role="group" aria-label="Attached images" hidden></div>
               <div class="composer-tools">
-                <input id="attachment" type="file" accept=".txt,.md,.csv,.json,.log,text/plain" hidden>
+                <input id="attachment" type="file" accept=".txt,.md,.csv,.json,.log,text/plain" multiple hidden>
                 <button class="icon-button attach" type="button" id="attach" aria-label="Attach a text file" title="Attach a text file" data-icon="paperclip"></button>
                 <button class="text-button enhance-prompt" type="button" id="enhance-prompt" title="Refine the draft in the composer" disabled><span data-icon="reason"></span><span id="enhance-prompt-label">Enhance prompt</span></button>
                 <span class="composer-cost" id="composer-cost"></span>

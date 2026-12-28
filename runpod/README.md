@@ -25,7 +25,17 @@ Code sends tool calls to the workspace, which runs them in a Vercel Sandbox. The
 
 `MORPHLY_CONTEXT_TOKENS` sets the llama.cpp context for every mode. It defaults to 8,192, and the loop shortens older output to fit. A larger context helps Code with longer files. Try 32,768 on a staging endpoint and check the `gpu_memory_used_mib` log value on each GPU type in the pool before using it in production.
 
-Run `python -m unittest discover -s runpod/tests` from the repository root for the loop's automated checks.
+## Model files in the image
+
+The Docker build downloads the pinned model and projector, checks their hashes, and stores them in `/opt/model`. A worker loads them from its own disk, so a cold start skips the copy from the shared volume. If the files are missing, the worker falls back to the staged volume copy. `bake_model.py` runs before the code is copied, so code changes reuse the model layers.
+
+## Images
+
+`vision.py` adds image reading. At startup the worker downloads the pinned `mmproj-model-bf16.gguf` (0.93 GB) to its own disk, checks the hash, and passes it to llama.cpp. If that fails, the worker starts without vision and text requests keep working. A chat or reasoning job can include `images`: one to three inline JPEG or PNG data URLs, which apply to the last user message. Web addresses and file paths are rejected.
+
+Send `{"input":{"operation":"vision_check"}}` to a staging endpoint to ask about the bundled images in `vision_samples` and record GPU memory. `photo.jpg` is the CC0 coffee photo from scikit-image.
+
+Run `python -m unittest discover -s runpod/tests` from the repository root for the automated checks.
 
 ## Preview setup
 

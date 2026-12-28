@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, generatedImage, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer } from './inference.js';
 import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
 import { createPayments, sandboxBachsEnv } from './payments.js';
-import { requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
+import { imageRequestLimit, requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
 import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
 import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
 import { buildSummary } from '../public/artifact.js';
@@ -55,6 +55,11 @@ function publicJob(row) {
           ? { researchStage: row.dispatch_input.researchStage || 'preparing', streaming: row.status === 'submitted' }
           : {}),
   };
+}
+
+// Images are not saved, so the history records only how many there were.
+function imageCount(count) {
+  return count === 1 ? '1 image' : count + ' images';
 }
 
 function failureText(row) {
@@ -399,7 +404,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const base = {
       available, cost: activationCost, idleMinutes,
       research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
-      code: hasCodeAccess(owner),
+      code: hasCodeAccess(owner), vision: available,
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {
@@ -490,7 +495,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (activation) await sql`update morphly_workspace.runs set purpose = 'activation' where id = ${id}`;
       else await sql`
         insert into morphly_workspace.run_history(owner_id, thread_id, run_id, environment, prompt, attachment_name)
-        values(${owner}, ${run.threadId}, ${id}, ${environment}, ${run.prompt}, ${run.attachment?.name ?? null})
+        values(${owner}, ${run.threadId}, ${id}, ${environment}, ${run.prompt}, ${run.images ? imageCount(run.images.length) : run.attachment?.name ?? null})
       `;
       return { id, created: true };
     });
@@ -517,7 +522,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         `;
         // Keep completed live turns and skip copies of the old Chat demo template.
         const history = await sql`
-          select h.prompt, r.result->>'text' as answer,
+          select h.prompt, h.attachment_name, r.result->>'text' as answer,
             case when ${run.mode} = 'build' then r.result->'artifact' end as artifact
           from morphly_workspace.run_history h join morphly_workspace.runs r on r.id = h.run_id
           where h.owner_id = ${owner} and h.thread_id = ${run.threadId}
@@ -530,7 +535,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           memory: saved.map(row => row.content),
           currentPage: history.find(row => row.artifact)?.artifact,
           history: history.reverse().flatMap(row => [
-            { role: 'user', content: row.prompt.slice(0, 1300) },
+            { role: 'user', content: row.prompt.slice(0, 1300) +
+              (row.attachment_name ? '\n[Attached to this earlier message: ' + row.attachment_name + ']' : '') },
             { role: 'assistant', content: row.answer.slice(0, 1300) },
           ]),
         };
@@ -682,6 +688,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const paid = eligible && (live || (['chat', 'reason', 'research'].includes(run.mode) &&
       (run.mode !== 'research' || inference.canSearch)));
     if (paid && run.attachment) throw new PreviewError(400, 'Send a text prompt without the attachment.');
+    if (run.images && (!live || hosted)) throw new PreviewError(400, 'Image reading is unavailable.');
     const claim = await reserve(owner, run, paid);
     if (claim.created && paid) await dispatch(owner, claim.id, run);
     if (claim.created && !paid) {
@@ -902,7 +909,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         output.truncated = true;
       }
       if (!output) {
-        await settle(row.id, 'failed');
+        const error = imageFailure(provider.output);
+        await settle(row.id, 'failed', 0, error && { error });
         return;
       }
       const activityAt = activityTime(row, provider);
@@ -1065,7 +1073,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const picture = /^pictures\/([a-f0-9-]+)$/i.exec(route);
       if (live && picture && uuid.test(picture[1]) && request.method === 'GET') return sendPicture(account.id, picture[1]);
       if (route === 'memory') return memory(request, account.id);
-      if (route === 'jobs' && request.method === 'POST') return start(account.id, validateRun(await requestJson(request)), request.signal);
+      if (route === 'jobs' && request.method === 'POST') return start(account.id, validateRun(await requestJson(request, imageRequestLimit)), request.signal);
       const match = /^jobs\/([a-f0-9-]+)(\/cancel)?$/i.exec(route);
       if (match && uuid.test(match[1]) && request.method === (match[2] ? 'POST' : 'GET')) {
         return inspect(account.id, match[1], Boolean(match[2]));

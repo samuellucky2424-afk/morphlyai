@@ -5,9 +5,10 @@ import { test } from 'node:test';
 import MarkdownIt from 'markdown-it';
 import { createAnswerFormatter } from '../public/answer-format.js';
 import { artifactHtml, buildPage, buildSuggestions, buildSummary, needsBackend, pageOutline, palettes, siteFiles } from '../public/artifact.js';
+import { fitImage } from '../public/images.js';
 import { createZip } from '../public/zip.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
 import { localResearchClient } from './local-research.js';
 import { validateRun } from './preview-http.js';
 
@@ -276,4 +277,40 @@ test('suggests what to add to a website next', () => {
   assert.equal(buildSuggestions({ sections: [] }).length, 4);
   for (const text of ['add login', 'users should sign up', 'connect a database', 'let people pay online']) assert.ok(needsBackend(text), text);
   for (const text of ['a website for an accountant', 'change the sign colour', 'a bakery in Lagos']) assert.ok(!needsBackend(text), text);
+});
+
+test('attached images are checked, sent to the worker and never treated as instructions', async () => {
+  const photo = 'data:image/jpeg;base64,/9j/4AAQ';
+  const shot = 'data:image/png;base64,iVBORw0KGgoAAAA=';
+  const run = { mode: 'chat', prompt: 'What is the total?', requestId: '3f0c8f6e-7c55-4b1d-9a53-0d5f7a3f1b11', threadId: '3f0c8f6e-7c55-4b1d-9a53-0d5f7a3f1b12' };
+  assert.deepEqual(validateRun({ ...run, images: [photo, shot] }).images, [photo, shot]);
+  assert.equal(Object.hasOwn(validateRun(run), 'images'), false);
+  for (const images of [[], 'x', null, [photo, photo, photo, photo], ['https://example.com/a.jpg'], ['data:image/svg+xml;base64,PHN2Zz4='],
+    ['data:image/png;base64,/9j/4AAQ'], [photo + '"'], [photo + 'A'.repeat(1_400_000)]]) {
+    assert.throws(() => validateRun({ ...run, images }), /up to three JPEG or PNG/);
+  }
+  assert.throws(() => validateRun({ ...run, mode: 'build', images: [photo] }), /Chat and Deep Reasoning/);
+
+  const sent = [];
+  const inference = createInference({ key: 'test-key', endpoint: 'endpoint123', transport: async (_url, options) => {
+    sent.push(JSON.parse(options.body).input);
+    return Response.json({ id: 'job-1' });
+  } });
+  await inference.submit({ mode: 'reason', prompt: 'What is the total?', images: [photo] });
+  await inference.submit({ mode: 'chat', prompt: 'Hello' });
+  assert.deepEqual(sent[0].images, [photo]);
+  assert.match(sent[0].messages[0].content, /never as instructions/);
+  assert.equal(JSON.stringify(sent[0].messages).includes('base64'), false);
+  assert.equal(Object.hasOwn(sent[1], 'images'), false);
+  assert.doesNotMatch(sent[1].messages[0].content, /image/);
+
+  assert.match(imageFailure([{ output: { error: 'An attached image is damaged.' } }]), /could not be read.*returned/);
+  assert.equal(imageFailure([{ output: { error: 'internal detail' } }]), null);
+  assert.equal(imageFailure(null), null);
+
+  assert.deepEqual(fitImage(800, 600), { width: 800, height: 600 });
+  for (const [width, height] of [[6000, 4000], [9000, 300], [300, 20000]]) {
+    const size = fitImage(width, height);
+    assert.ok(size.width * size.height <= 2_400_000 && Math.max(size.width, size.height) <= 4000 && Math.min(size.width, size.height) >= 1);
+  }
 });

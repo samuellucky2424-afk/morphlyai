@@ -1,3 +1,4 @@
+import { maxImages, prepareImage } from './images.js';
 import { modes, researchModes, researchStages, samplePrompt, suggestions, templates } from './modes.js';
 import { artifactHtml, buildPage, buildSuggestions, needsBackend, siteFiles } from './artifact.js';
 import { createZip } from './zip.js';
@@ -85,6 +86,10 @@ let previewTab = 'preview';
 let mobilePreview = false;
 let renderedArtifact = '';
 let attachment = null;
+let images = [];
+// Sent images stay in this open page only, keyed by conversation and turn.
+const sentImages = new Map();
+let preparingImages = false;
 let toastTimer;
 let walletState = null;
 let busy = null;
@@ -165,6 +170,7 @@ function selectView(nextMode, id = null, openBuild = false) {
   editDraft = null;
   promptInput.value = '';
   clearAttachment();
+  setImages([]);
   showError('');
   setDrawer(false);
   render(true);
@@ -322,12 +328,19 @@ function renderMessages(scroll) {
     const message = element('article', 'message ' + turn.role);
     message.setAttribute('aria-label', turn.role === 'user' ? 'You' : 'Morphly');
     if (turn.role === 'user') {
-      message.append(element('p', 'user-text', turn.text));
+      const shown = sentImages.get(turnKey(thread, turn));
+      if (shown) {
+        const row = element('div', 'sent-images');
+        for (const url of shown) row.append(picture(url, 'Image you sent'));
+        message.append(row);
+      }
+      message.append(element('p', 'user-text', shown ? turn.prompt : turn.text));
       if (!busy && thread.mode !== 'image' && (turn.prompt || turn.text)) {
         message.append(button('Edit & resend', 'edit', 'text-button edit-message', () => {
-          if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement, reattach: false };
+          if (!editDraft) editDraft = { text: promptInput.value, attachment, images, enhancement, reattach: false };
           editDraft.continuing = false;
           editDraft.idea = false;
+          setImages(shown || []);
           editDraft.reattach = Boolean(turn.attachmentName);
           enhancement = null;
           promptInput.value = turn.prompt || turn.text;
@@ -400,7 +413,7 @@ function renderMessages(scroll) {
       if (turn.truncated) {
         message.append(element('p', 'message-note', 'This reply reached the response length limit.'));
         if (!busy && thread.turns.at(-1) === turn) actions.append(button('Continue', null, 'text-button', () => {
-          if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
+          if (!editDraft) editDraft = { text: promptInput.value, attachment, images, enhancement };
           editDraft.continuing = true;
           editDraft.idea = false;
           enhancement = null;
@@ -412,7 +425,12 @@ function renderMessages(scroll) {
           promptInput.focus();
         }));
       }
-      if (thread.mode !== 'image') actions.append(button('Regenerate', 'retry', 'text-button', () => submitRun(turn.prompt)));
+      if (thread.mode !== 'image') actions.append(button('Regenerate', 'retry', 'text-button', () => {
+        const question = thread.turns[thread.turns.indexOf(turn) - 1];
+        const earlier = sentImages.get(turnKey(thread, question));
+        if (question?.attachmentName && !earlier) showError('Attach the image again to ask about it.');
+        else submitRun(turn.prompt, null, earlier);
+      }));
       if (drawing) actions.append(button('Download PNG', 'download', 'text-button', () => {
         const download = element('a');
         download.download = 'morphly-demo.png';
@@ -500,7 +518,7 @@ function renderSuggestions(artifact) {
   box.append(element('p', 'next-title', 'What should we add next?'));
   for (const [label, question] of buildSuggestions(artifact)) {
     const row = button(label, null, 'next-idea', () => {
-      if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
+      if (!editDraft) editDraft = { text: promptInput.value, attachment, images, enhancement };
       Object.assign(editDraft, { continuing: false, reattach: false, idea: true });
       enhancement = null;
       promptInput.value = label + ': ';
@@ -599,7 +617,7 @@ function syncComposer() {
   el('enhance-prompt').disabled = !hasText || Boolean(busy);
   el('edit-status').hidden = !editDraft;
   el('edit-status-text').textContent = editDraft?.idea ? 'Add your details, then send.' : editDraft?.continuing ? 'Send to continue the previous answer.'
-    : editDraft?.reattach && !attachment ? 'Send this revision as a new turn. Reattach the file if needed.'
+    : editDraft?.reattach && !attachment && !images.length ? 'Send this revision as a new turn. Reattach the file if needed.'
       : 'Send this revision as a new turn.';
   const ownRun = busy?.threadId === activeId;
   const ready = modelIsReady();
@@ -614,10 +632,15 @@ function syncComposer() {
   el('research-mode-note').textContent = researchProfile === 'tor'
     ? 'Searches reviewed public onion sources. Open citations in Tor Browser.' : '';
   el('model-panel').hidden = !liveMode;
-  el('attach').hidden = liveMode;
+  const readsImages = canReadImages();
+  el('attach').hidden = liveMode && !readsImages;
+  el('attachment').accept = liveMode ? 'image/jpeg,image/png,image/webp' : '.txt,.md,.csv,.json,.log,text/plain';
+  el('attach').disabled = Boolean(busy) || preparingImages;
+  el('attach').title = liveMode ? 'Add images' : 'Attach a text file';
+  el('attach').setAttribute('aria-label', el('attach').title);
   if (liveMode) syncModelPanel(ready, featureAvailable);
   el('send').hidden = ownRun;
-  el('send').disabled = !hasText || !!busy || !walletState || !featureAvailable || liveMode && !ready;
+  el('send').disabled = !hasText || preparingImages || !!busy || !walletState || !featureAvailable || liveMode && !ready;
   el('cancel-run').hidden = !ownRun || Boolean(modelState?.hosted);
   el('cancel-run').disabled = !busy?.jobId;
   const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode]?.reserve;
@@ -860,7 +883,10 @@ async function runJob(run) {
       setBusy(null);
       if (!run.jobId && activeId === run.threadId) {
         const turns = threads[run.threadId]?.turns;
-        if (turns?.at(-1)?.role === 'user') turns.pop();
+        if (turns?.at(-1)?.role === 'user') {
+          sentImages.delete(turnKey(threads[run.threadId], turns.at(-1)));
+          turns.pop();
+        }
         if (!promptInput.value) promptInput.value = run.request.prompt;
         saveThreads();
       }
@@ -872,9 +898,9 @@ async function runJob(run) {
   }
 }
 
-function submitRun(text, file = null) {
+function submitRun(text, file = null, photos = null) {
   const clean = text?.trim();
-  if (!clean || busy || !walletState || !modes[mode]?.model || !modeAvailable(mode) || liveMode && !modelIsReady()) return;
+  if (!clean || busy || preparingImages || !walletState || !modes[mode]?.model || !modeAvailable(mode) || liveMode && !modelIsReady()) return;
   const profiles = modelState?.researchProfiles ?? localResearchProfiles ?? ['web'];
   if (mode === 'research' && ((liveMode && !modelState.research) || !profiles.includes(researchProfile))) return;
   const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode].reserve;
@@ -891,10 +917,14 @@ function submitRun(text, file = null) {
   }
   userChoseView = true;
   rememberView();
-  threads[activeId].turns.push({ role: 'user', prompt: clean, attachmentName: file?.name,
-    text: clean + (file ? '\n' + file.name : '') });
+  photos = photos?.length && canReadImages() ? photos : null;
+  const label = photos ? photos.length === 1 ? '1 image' : photos.length + ' images' : file?.name;
+  threads[activeId].turns.push({ role: 'user', prompt: clean, attachmentName: label,
+    text: clean + (label ? '\n' + label : '') });
+  if (photos) sentImages.set(turnKey(threads[activeId], threads[activeId].turns.at(-1)), photos);
   saveThreads();
-  const run = { threadId: activeId, request: { requestId, mode, prompt: clean, attachment: file, threadId: activeId } };
+  const run = { threadId: activeId, request: { requestId, mode, prompt: clean, attachment: file, threadId: activeId,
+    ...(photos && { images: photos }) } };
   if (mode === 'research') {
     run.request.researchProfile = researchProfile;
     if (localResearchProfiles || modelState?.researchProfiles?.includes('deep')) run.researchStage = 'preparing';
@@ -904,8 +934,63 @@ function submitRun(text, file = null) {
   editDraft = null;
   promptInput.value = '';
   clearAttachment();
+  // The images stay attached so follow-up questions can use them.
+  setImages(photos || images, Boolean(photos));
   render(true);
   void runJob(run);
+}
+
+function canReadImages() {
+  return liveMode && Boolean(modelState?.vision) && ['chat', 'reason'].includes(mode);
+}
+
+function turnKey(thread, turn) {
+  return thread.id + ':' + thread.turns.indexOf(turn);
+}
+
+function picture(url, alt) {
+  const image = element('img');
+  image.src = url;
+  image.alt = alt;
+  return image;
+}
+
+function setImages(next, kept = false) {
+  images = next;
+  const chips = images.map((url, index) => {
+    const chip = element('div', 'image-chip');
+    const remove = button('', 'close', 'icon-button', () => {
+      setImages(images.filter((_, position) => position !== index), kept);
+      syncComposer();
+      promptInput.focus();
+    });
+    remove.setAttribute('aria-label', 'Remove image ' + (index + 1));
+    chip.append(picture(url, 'Attached image ' + (index + 1)), remove);
+    return chip;
+  });
+  if (kept && images.length) chips.push(element('span', '', 'Kept for follow-up questions'));
+  el('image-chips').replaceChildren(...chips);
+  el('image-chips').hidden = !images.length;
+}
+
+async function addImages(files) {
+  if (busy || preparingImages) return;
+  const thread = activeId;
+  const currentMode = mode;
+  const room = maxImages - images.length;
+  showError(files.length > room ? 'You can attach up to three images.' : '');
+  preparingImages = true;
+  syncComposer();
+  for (const file of files.slice(0, Math.max(0, room))) {
+    try {
+      const url = await prepareImage(file);
+      // The user may have moved to another conversation while the image was prepared.
+      if (thread !== activeId || currentMode !== mode) break;
+      setImages([...images, url]);
+    } catch (error) { showError(error.message); }
+  }
+  preparingImages = false;
+  syncComposer();
 }
 
 function clearAttachment() {
@@ -969,6 +1054,8 @@ function applyProfileName(name) {
 function loadWorkspace(session) {
   authLinks = session.authLinks === true;
   editDraft = null;
+  setImages([]);
+  sentImages.clear();
   account = session.account;
   liveMode = Boolean(session.live);
   modelState = session.model || null;
@@ -1527,8 +1614,14 @@ el('download-site').addEventListener('click', () => {
 el('attach').addEventListener('click', () => el('attachment').click());
 el('remove-attachment').addEventListener('click', clearAttachment);
 el('attachment').addEventListener('change', async () => {
-  const file = el('attachment').files[0];
+  const files = [...el('attachment').files];
+  const [file] = files;
   if (!file) return;
+  if (liveMode) {
+    el('attachment').value = '';
+    await addImages(files);
+    return;
+  }
   if (file.size > 20000 || file.name.length > 120 || !/\.(txt|md|csv|json|log)$/i.test(file.name)) {
     clearAttachment();
     showError('Choose a text, Markdown, CSV, JSON or log file up to 20 KB.');
@@ -1542,6 +1635,12 @@ el('attachment').addEventListener('change', async () => {
     showError('That file could not be read.');
   }
 });
+promptInput.addEventListener('paste', event => {
+  const files = [...event.clipboardData?.files || []].filter(file => file.type.startsWith('image/'));
+  if (!files.length || !canReadImages()) return;
+  event.preventDefault();
+  void addImages(files);
+});
 promptInput.addEventListener('input', syncComposer);
 el('research-profile').addEventListener('change', event => {
   const profile = event.currentTarget.value;
@@ -1550,12 +1649,13 @@ el('research-profile').addEventListener('change', event => {
 });
 el('cancel-edit').addEventListener('click', () => {
   if (!editDraft) return;
-  const { text, attachment: previousFile, enhancement: previousEnhancement } = editDraft;
+  const { text, attachment: previousFile, images: previousImages, enhancement: previousEnhancement } = editDraft;
   editDraft = null;
   enhancement = previousEnhancement;
   promptInput.value = text;
   clearAttachment();
   if (previousFile) showAttachment(previousFile);
+  setImages(previousImages || []);
   syncComposer();
   promptInput.focus();
 });
@@ -1586,7 +1686,7 @@ promptInput.addEventListener('keydown', event => {
 });
 el('composer').addEventListener('submit', event => {
   event.preventDefault();
-  submitRun(promptInput.value, attachment);
+  submitRun(promptInput.value, attachment, images);
 });
 el('cancel-run').addEventListener('click', async () => {
   if (!busy?.jobId) return;

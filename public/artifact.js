@@ -506,6 +506,11 @@ function renderer(raw, embedded) {
       return (options.find(([, text]) => about(text)) ?? [fallback])[0];
     };
     const link = (attribute, label, kind) => button(attribute, label, kind);
+    // The sandboxed preview cannot open a dialer or mail app, so only the exported site links these.
+    const reach = value => {
+      const address = embedded ? '' : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? 'mailto:' + value : /^\+?[\d\s().-]{7,20}$/.test(value) ? 'tel:' + value.replace(/[^\d+]/g, '') : '';
+      return address ? '<a href="' + text(address) + '">' + text(value) + '</a>' : text(value);
+    };
     const more = section => section.more ? '<a class="more" ' + to(section.more) + '>' + text(section.more.label) + ' &rarr;</a>' : '';
     const heading = section => section.title || section.text ? '<div class="section-head">' + (section.title ? '<h2>' + text(section.title) + '</h2>' : '') +
       (section.text ? '<p>' + text(section.text) + '</p>' : '') + '</div>' : '';
@@ -542,7 +547,7 @@ function renderer(raw, embedded) {
           '</span><meter min="0" max="' + maximum + '" value="' + value + '" aria-hidden="true"></meter><span class="chart-value">' + value + '</span></li>').join('') + '</ul>';
       },
       contact: section => heading(section) + '<dl class="contact">' + section.items.map(([label, value], index) => '<div class="card">' + badge('', label, index) +
-        '<dt>' + text(label) + '</dt><dd>' + text(value) + '</dd></div>').join('') + '</dl>',
+        '<dt>' + text(label) + '</dt><dd>' + reach(value) + '</dd></div>').join('') + '</dl>',
     };
     body.values = body.features;
     let plainSections = 0;

@@ -191,6 +191,10 @@ test('a build becomes a linked multi-page project that unpacks from one download
   for (const { path, content } of files.filter(file => /svg$/.test(file.path))) assert.doesNotMatch(content, /class=|undefined/, path);
   assert.match(buildSummary(page), /5 pages: Home, Services, Work, About and Contact\./);
   assert.deepEqual(siteFiles({ ...page, pages: 'one' }).map(file => file.path).filter(path => path.endsWith('.html')), ['index.html']);
+  const contact = siteFiles({ ...page, sections: [...page.sections, { type: 'contact', title: 'Reach us', items: [['Phone', '0800 555 0100'], ['Email', 'hi@example.com'], ['Hours', '9-5 daily']] }] }).find(file => file.path === 'contact.html').content;
+  assert.match(contact, /href="tel:08005550100"/);
+  assert.match(contact, /href="mailto:hi@example.com"/);
+  assert.match(contact, />9-5 daily</);
   const zip = Buffer.from(createZip(files));
   assert.equal(zip.readUInt32LE(0), 0x04034b50);
   assert.equal(zip.readUInt16LE(zip.length - 12), files.length);

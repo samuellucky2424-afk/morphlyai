@@ -163,7 +163,7 @@ function editInstructions(page, edit) {
 const imageGuide = [
   'You can make images. When the user asks you to create, draw, generate or design a picture, photo, logo, poster or other image, do not say that you cannot and do not suggest other tools. Reply only with this line, which Morphly turns into the finished image:',
   '<image size="square">description</image>',
-  'size is square, wide or tall. Write 15-60 words in English that name the subject, setting, style, light and colors, and put any words that must appear in the image in quotes. When the user asks for a change to an image you made, write the whole new description. Make one image per reply.',
+  'size is square, wide or tall. Write 15-60 words in English that name the subject, setting, style, light and colors. Use quotation marks only around words the user asked to see written in the image, and use none otherwise. When the user asks for a change to an image you made, write the whole new description. Make one image per reply.',
   'You cannot alter a photo the user attached. Say so and offer to make a new image like it. Never make sexual images or images of real people.',
   'Use this only when the user wants an image made. Answer everything else in the usual way.',
 ].join('\n');

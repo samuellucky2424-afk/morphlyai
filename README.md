@@ -86,7 +86,7 @@ Set `MORPHLY_CODE=0` and redeploy to turn it off. A worker without Code support 
 
 Sandboxes get no environment variables or credentials. They can reach only npm, PyPI and GitHub. Set `MORPHLY_CODE_ALLOWED_HOSTS` to a comma-separated list of exact host names to replace that list. Each run gets a random token that works for that run only, stops at the step limit, and is revoked when the run ends.
 
-A completed Code message costs the fixed amount in `public/modes.js`, currently 60 credits from a 78-credit hold. Vercel bills sandbox time separately from the RunPod budget in the admin dashboard, so set a spend limit in Vercel. The production endpoint has one GPU worker, so other users wait while a Code message runs. Before opening Code to every account, add GPU workers, compare the price with measured costs, and name the sandbox in the privacy policy.
+A completed Code message costs the fixed amount in `public/modes.js`, currently 60 credits from a 78-credit hold. Vercel bills sandbox time separately from the RunPod budget in the admin dashboard, so set a spend limit in Vercel. Each GPU worker handles one message at a time, so the endpoint's maximum worker count limits how many people can use Morphly at once. Before opening Code to every account, set that count for the expected traffic and compare the price with measured costs. The [privacy policy](public/privacy.html) describes the sandbox. Update it when the allowed hosts or file retention change.
 
 ## Accounts
 

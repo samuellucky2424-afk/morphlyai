@@ -257,7 +257,13 @@ button { border: 0; background: transparent; }
 .empty-icon { width: 42px; height: 42px; font-size: 21px; border-radius: 12px; background: var(--soft); }
 .preview-empty h2 { margin: 12px 0 0; color: var(--ink); font-size: 16px; }
 .preview-empty p { margin: 6px 0 0; }
-.code-output { flex: 1; min-height: 0; margin: 0; background: var(--surface); border-top: 1px solid var(--line); overflow: auto; padding: 15px; font-size: 13px; line-height: 1.6; }
+.code-files { flex: 1; display: grid; grid-template-columns: minmax(130px, 176px) minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--line); }
+.file-list { overflow: auto; padding: 9px 7px; border-right: 1px solid var(--line); font-size: 13px; }
+.file-list p { margin: 9px 0 3px; padding-left: 8px; color: var(--muted); font-size: 12px; }
+.file-list button { display: block; width: 100%; padding: 5px 8px; border-radius: 6px; overflow-wrap: anywhere; text-align: left; color: var(--muted); }
+.file-list button.nested { padding-left: 20px; }
+.file-list button:hover, .file-list button[aria-current] { background: var(--selected); color: var(--ink); }
+.code-output { min-width: 0; min-height: 0; margin: 0; background: var(--surface); overflow: auto; padding: 15px; font-size: 13px; line-height: 1.6; }
 .template-library { margin: 0 auto; max-width: 850px; width: 100%; padding: 45px clamp(20px, 5vw, 70px); overflow: auto; }
 .template-library h1 { font-size: 58px; }
 .template-library > p { color: var(--muted); margin: 10px 0 24px; }
@@ -412,4 +418,11 @@ button { border: 0; background: transparent; }
 
 @media (max-height: 620px) and (max-width: 760px) {
   .workspace.is-home .conversation { padding-top: 26px; }
+}
+
+@media (max-width: 560px) {
+  .code-files { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .file-list { display: flex; padding: 6px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .file-list p { display: none; }
+  .file-list button, .file-list button.nested { flex: 0 0 auto; width: auto; min-height: 38px; padding: 5px 10px; }
 }

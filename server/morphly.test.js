@@ -114,7 +114,7 @@ test('rejects new image jobs at request validation', () => {
 });
 
 test('escapes preview content and uses a restricted embed policy', () => {
-  const html = artifactHtml(buildPage('Build a studio called <script>danger</script>'), true);
+  const html = artifactHtml(buildPage('Build a studio called <script>danger</script>'));
   assert.match(html, /&lt;script&gt;danger&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /default-src 'none'/);

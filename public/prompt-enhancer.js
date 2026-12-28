@@ -19,7 +19,7 @@ export function enhancePrompt(draft, mode, previewTitle = '') {
     const professional = /\b(?:professional|corporate|commercial banking)\b/i.test(request) &&
       !/\b(?:less|avoid|not)\s+(?:a\s+)?(?:professional|corporate)\b/i.test(request);
     const design = professional
-      ? 'Use the professional theme with restrained colors, readable typography, and consistent spacing.'
+      ? 'Use a professional look with restrained colors, readable typography, and consistent spacing.'
       : 'Follow the requested visual direction with readable typography, clear hierarchy, and consistent spacing.';
     guidance = [
       title ? 'Apply the change to the current page. Preserve the brand, audience, and content outside the requested changes.'

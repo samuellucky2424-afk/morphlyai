@@ -1,4 +1,4 @@
-import { artifactThemes } from '../public/artifact.js';
+import { iconNames, pageLayouts, pageOutline, pageStyles, palettes, parsePage } from '../public/artifact.js';
 import { researchStages } from '../public/modes.js';
 
 const modelId = 'huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF';
@@ -115,35 +115,7 @@ export function generatedImage(output) {
 }
 
 export function generatedPage(answer) {
-  try {
-    const page = JSON.parse(answer.replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ''));
-    const fields = { title: 80, category: 60, side: 60, description: 360, note: 200 };
-    const artifact = {};
-    for (const [field, length] of Object.entries(fields)) {
-      if (typeof page[field] !== 'string' || page[field].length > length) return null;
-      artifact[field] = page[field].trim();
-    }
-    for (const [field, length] of Object.entries({ headline: 100, sectionTitle: 60, chartTitle: 60 })) {
-      if (typeof page[field] === 'string' && page[field].trim() && page[field].length <= length) {
-        artifact[field] = page[field].trim();
-      }
-    }
-    const rows = page.rows;
-    if (!artifact.title || !Array.isArray(rows) || rows.length > 6 ||
-        !rows.every(row => Array.isArray(row) && row.length >= 2 && row.length <= 3 &&
-          row.every(value => typeof value === 'string' && value.length <= 240))) return null;
-    artifact.rows = rows;
-    const theme = typeof page.theme === 'string' ? page.theme.trim().toLowerCase() : null;
-    if (artifactThemes.includes(theme)) artifact.theme = theme;
-    if (page.bars !== undefined) {
-      if (!Array.isArray(page.bars) || page.bars.length > 8 ||
-          !page.bars.every(bar => Array.isArray(bar) && bar.length === 2 &&
-            typeof bar[0] === 'string' && bar[0].length <= 80 &&
-            Number.isFinite(bar[1]) && bar[1] >= 0 && bar[1] <= 1e12)) return null;
-      artifact.bars = page.bars;
-    }
-    return artifact;
-  } catch { return null; }
+  return parsePage(answer);
 }
 
 export function buildMessages({ mode, prompt, memory = [], history = [], sources = [], currentPage, fastChat = false }) {
@@ -153,11 +125,22 @@ export function buildMessages({ mode, prompt, memory = [], history = [], sources
     fastChat ? 'Keep this Fast Chat reply concise. Lead with the answer.' : '',
     sources.length ? 'Ground current claims in the supplied search results. Cite their numbers as [1], [2], and so on. Say when the sources are insufficient or older than the period the user asked about.' : '',
     mode === 'build' ? [
-      'Design a single page or revise the supplied current page as requested. For a revision, preserve unrelated copy and layout details and return the entire updated page.',
-      'Return only one compact JSON object. Include strings title (up to 80 characters), category and side (60 each), description (360), note (200), and theme (editorial, professional, or minimal). Use professional for a requested corporate visual style.',
-      'Use a short project or brand name for title. When useful, add headline (100) to state the offer clearly and sectionTitle (60) to describe what the rows contain. Keep the introduction and section copy concise and specific to the audience.',
-      'Include rows as up to six arrays of [title, description, optional short value], with every value a string of up to 240 characters. Put the most relevant items first. Include bars only for a requested chart or to retain an intended chart, as up to eight arrays of [label, nonnegative number]. Add chartTitle (60) to say what the figures measure. Use supplied figures. Do not include invented metrics, code, or URLs.',
-    ].join(' ') : '',
+      'You are a senior web designer and copywriter. Design a polished website for the business, or revise the supplied current page. For a revision, preserve unrelated copy and design choices and return the whole updated outline.',
+      'Reply only with a page outline in the format below. Morphly turns it into a finished multi-page website with Home, Services, Work, About and Contact pages. Each block starts with "# " and its type. Fields are "key: value" lines. Items start with "- " and separate their parts with " | ". Write no code and no other text. Keep the whole outline under 650 words.',
+      '# site\ntitle: brand name\npages: several (write one only if the user asks for a one-page site or a landing page)\ntagline: what and where, 2-5 words\nstyle: ' + pageStyles.join(' or ') + '\ncolor: ' + Object.keys(palettes).join(' or ') + '\nlayout: ' + pageLayouts.join(' or ') + '\nicon: one icon name\nheadline: a specific promise in 4-9 words\ntext: 1-2 sentences\nbutton: main action\nbutton2: second action\npoints: short fact | short fact | short fact',
+      'Then these blocks. Include features, about, values, steps and faq unless the user wants a one-page site. Add gallery for visual or creative work. Every block has a title line. Add a text line when it helps.',
+      '# features\ntitle: ...\nnav: Services\n- service or feature name | one sentence | icon name\n(3, 4 or 6 items)',
+      '# about\ntitle: ...\ntext: 2-3 sentences\nicon: one icon name\npoints: detail | detail | detail',
+      '# values\ntitle: ...\n- what the business stands for | one sentence | icon name\n(3 items)',
+      '# steps\ntitle: ...\n- step | one sentence\n(3 items)',
+      '# gallery\ntitle: ...\n- project | detail | icon name\n(3 or 6 items)',
+      '# faq\ntitle: ...\n- question | answer\n(3 or 4 items)',
+      'Use these only for details the user gave or that are on the current page: # prices with "- item | short description | price", # plans with "- plan | price | who it is for | included; included; included", # stats with "- value | label", # quotes with "- review | name", # chart with "- label | number", # contact with "- label | value".',
+      'End with # cta, with title, text and button lines.',
+      'Icon names: ' + iconNames.join(', ') + '.',
+      'Choose the style, color and layout that suit the business, and follow any look the user asks for. midnight is a dark page. cover is a dark, dramatic opening.',
+      'Write concrete copy for this exact business and audience in the language of the request. Avoid filler such as "Welcome to our website". Describe the service without claims you cannot know. Never invent prices, free offers, statistics, customer numbers ("thousands of people"), reviews, awards, years of experience, certifications, guarantees, service areas, addresses, phone numbers, emails or links. Ask FAQ questions that can be answered without such facts. If the user gave no contact details, leave out # contact and let # cta invite people to get in touch.',
+    ].join('\n') : '',
     mode === 'code' ? [
       'You have a private Linux sandbox for this conversation with Node.js, Python and Git. Use the tools to run commands, write files and test your work. Files carry over between messages. Background processes might not.',
       'Commands stop after 40 seconds and get no keyboard input. Downloads are limited to package registries and GitHub. Work in small steps, keep each file short, and read the output before the next step.',
@@ -176,10 +159,11 @@ export function buildMessages({ mode, prompt, memory = [], history = [], sources
     }
     return false;
   }
-  if (mode === 'build' && currentPage && !addContext('Current page data: ', currentPage)) {
-    const { title, category, headline, description, sectionTitle, theme } = currentPage;
-    addContext('Current page summary: ', { title, category, headline, description, sectionTitle, theme });
-  }
+  const pageData = mode === 'build' && currentPage ? 'Current page data:\n' + pageOutline(currentPage) : '';
+  if (pageData && pageData.length + 2 <= remaining) {
+    context.push(pageData);
+    remaining -= pageData.length + 2;
+  } else if (pageData) addContext('Current page summary: ', pageData.split('\n\n')[0]);
   for (let index = 0; index < sources.length; index++) {
     const source = sources[index];
     addContext('Search result [' + (index + 1) + ']: ', { title: source.label, snippet: source.snippet, date: source.date });

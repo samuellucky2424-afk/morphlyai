@@ -264,6 +264,7 @@ button { border: 0; background: transparent; }
 .preview-empty h2 { margin: 12px 0 0; color: var(--ink); font-size: 16px; }
 .preview-empty p { margin: 6px 0 0; }
 .code-files { flex: 1; display: grid; grid-template-columns: minmax(130px, 176px) minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--line); }
+#source-image { max-width: 100%; border-radius: 8px; }
 .file-list { overflow: auto; padding: 9px 7px; border-right: 1px solid var(--line); font-size: 13px; }
 .file-list p { margin: 9px 0 3px; padding-left: 8px; color: var(--muted); font-size: 12px; }
 .file-list button { display: block; width: 100%; padding: 5px 8px; border-radius: 6px; overflow-wrap: anywhere; text-align: left; color: var(--muted); }

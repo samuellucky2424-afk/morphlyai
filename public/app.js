@@ -90,6 +90,8 @@ let walletState = null;
 let busy = null;
 let currentArtifact = null;
 let projectFiles = [];
+const sitePhotos = {};
+let loadingPhotos = false;
 let projectFile = 'index.html';
 let enhancement = null;
 let editDraft = null;
@@ -464,7 +466,12 @@ function linkResearchCitations(container, sources) {
 
 function showProjectFile(path) {
   projectFile = path;
-  el('source-code').textContent = projectFiles.find(file => file.path === path)?.content ?? '';
+  const content = projectFiles.find(file => file.path === path)?.content ?? '';
+  const image = typeof content === 'string' ? null : Object.values(sitePhotos).find(photo => photo.bytes === content);
+  el('source-code').textContent = image ? '' : content;
+  el('source-image').hidden = !image;
+  if (image) el('source-image').src = image.url;
+  el('copy-code').disabled = Boolean(image);
   let folder = '';
   el('file-list').replaceChildren(...projectFiles.flatMap(file => {
     const name = file.path.split('/').at(-1);
@@ -481,6 +488,37 @@ function showProjectFile(path) {
   }));
 }
 
+async function loadPhotos(artifact, key) {
+  const missing = Object.values(artifact.pictures ?? {}).filter(id => !sitePhotos[id]);
+  if (!missing.length) return;
+  loadingPhotos = true;
+  await Promise.all(missing.map(async id => {
+    try {
+      const response = await fetch('/api/pictures/' + id, { signal: AbortSignal.timeout(20000) });
+      const extension = { 'image/jpeg': 'jpg', 'image/webp': 'webp' }[response.headers.get('content-type')];
+      if (!response.ok || !extension) return;
+      const blob = await response.blob();
+      const url = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+      sitePhotos[id] = { url, extension, bytes: new Uint8Array(await blob.arrayBuffer()) };
+    } catch { /* The page keeps its drawn artwork. */ }
+  }));
+  if (key !== renderedArtifact) return;
+  loadingPhotos = false;
+  showArtifact(artifact);
+  renderPreview();
+}
+
+function showArtifact(artifact) {
+  el('preview-frame').srcdoc = artifact ? artifactHtml(artifact, sitePhotos) : '';
+  projectFiles = artifact ? siteFiles(artifact, sitePhotos) : [];
+  showProjectFile('index.html');
+}
+
 function renderPreview() {
   const build = mode === 'build' && (!!activeId || forceBuild);
   el('preview').hidden = !build;
@@ -490,9 +528,9 @@ function renderPreview() {
   const key = JSON.stringify(currentArtifact);
   if (key !== renderedArtifact) {
     renderedArtifact = key;
-    el('preview-frame').srcdoc = currentArtifact ? artifactHtml(currentArtifact) : '';
-    projectFiles = currentArtifact ? siteFiles(currentArtifact) : [];
-    showProjectFile('index.html');
+    loadingPhotos = false;
+    showArtifact(currentArtifact);
+    if (currentArtifact) void loadPhotos(currentArtifact, key);
   }
   const code = previewTab === 'code';
   el('preview-tab').setAttribute('aria-pressed', String(!code));
@@ -501,7 +539,7 @@ function renderPreview() {
   el('preview-browser').hidden = !currentArtifact || code;
   el('preview-empty').hidden = !!currentArtifact;
   el('copy-code').hidden = !currentArtifact || !code;
-  el('download-site').disabled = !currentArtifact;
+  el('download-site').disabled = !currentArtifact || loadingPhotos;
   el('code-tab').disabled = !currentArtifact;
   el('code-output').hidden = !currentArtifact || !code;
 }
@@ -1448,7 +1486,7 @@ el('copy-code').addEventListener('click', () => {
   if (file) void copyText(file.content);
 });
 el('download-site').addEventListener('click', () => {
-  if (!currentArtifact) return;
+  if (!currentArtifact || loadingPhotos) return;
   const folder = currentArtifact.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'website';
   const files = projectFiles.map(file => ({ ...file, path: folder + '/' + file.path }));
   const address = URL.createObjectURL(new Blob([createZip(files)], { type: 'application/zip' }));

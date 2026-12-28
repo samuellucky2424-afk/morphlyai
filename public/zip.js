@@ -21,7 +21,7 @@ function record(fields) {
   return bytes;
 }
 
-// Stores small text files without compression, which every ZIP tool can open.
+// Stores text and image files without compression, which every ZIP tool can open.
 export function createZip(files, date = new Date()) {
   const encoder = new TextEncoder();
   const time = date.getHours() << 11 | date.getMinutes() << 5 | date.getSeconds() >> 1;
@@ -31,7 +31,7 @@ export function createZip(files, date = new Date()) {
   let offset = 0;
   for (const { path, content } of files) {
     const name = encoder.encode(path);
-    const data = encoder.encode(content);
+    const data = typeof content === 'string' ? encoder.encode(content) : content;
     // Version, UTF-8 names, no compression, time, date, checksum, sizes, name length, no extra field.
     const shared = [[2, 20], [2, 0x800], [2, 0], [2, time], [2, day], [4, checksum(data)], [4, data.length], [4, data.length], [2, name.length], [2, 0]];
     const header = record([[4, 0x04034b50], ...shared]);

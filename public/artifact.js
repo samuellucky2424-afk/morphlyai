@@ -164,7 +164,7 @@ const styles = [
   '.ticks .icon, .points .icon { flex: 0 0 auto; width: 1.35em; height: 1.35em; margin-top: .14em; color: var(--accent); stroke-width: 2.4; }',
   '.frame { overflow: hidden; border-radius: var(--radius); }',
   '.hero .frame { aspect-ratio: 1; box-shadow: 0 34px 60px -38px var(--deep); }',
-  '.art { display: block; width: 100%; height: 100%; }',
+  '.art { display: block; width: 100%; height: 100%; object-fit: cover; }',
   '.f-page { fill: var(--page); } .f-tint { fill: var(--tint); } .f-accent { fill: var(--accent); } .f-glow { fill: var(--glow); } .f-deep { fill: var(--deep); }',
   '.drawn { fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }',
   '.ripples { position: absolute; top: 50%; left: 50%; width: 1100px; max-width: none; overflow: visible; transform: translate(-50%, -50%); fill: none; stroke: var(--accent); stroke-opacity: .16; stroke-width: 1.5; }',
@@ -179,6 +179,8 @@ const styles = [
   '.hero.cover :is(.lead, .ticks), .cta-band p { color: var(--deep-muted); }',
   '.hero.cover :is(.eyebrow, .ticks .icon) { color: var(--glow); }',
   '.hero.cover .ripples { left: 80%; width: 940px; stroke: var(--glow); stroke-opacity: .28; } .hero.cover .drawn { stroke: var(--glow); }',
+  '.backdrop { position: absolute; inset: 0; } .backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--deep) 32%, transparent 145%); }',
+  '.hero.center .frame { width: 100%; margin-top: clamp(8px, 2vw, 20px); aspect-ratio: 2 / 1; }',
   ':is(.hero.cover, .cta-band) .button { border-color: var(--on-deep); background: var(--on-deep); color: var(--deep); }',
   '.hero.cover .button.plain { background: transparent; color: var(--on-deep); }',
   '.section { padding-block: var(--gap); scroll-margin-top: 60px; }',
@@ -247,7 +249,7 @@ const styles = [
   '.site-footer nav { display: flex; flex-wrap: wrap; gap: 8px 20px; } .site-footer nav a { text-decoration: none; } .site-footer nav a:hover { color: var(--accent); }',
   'img { max-width: 100%; }',
   '@media (max-width: 860px) { .grid, .grid.n5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid.n5 > *, .grid.n5 > :nth-child(-n+2) { grid-column: auto; } :is(.grid.n3, .grid.n5) > :last-child { grid-column: 1 / -1; } .aside { grid-template-columns: minmax(0, 1fr); } .grid.steps.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .grid.steps.n3 > :last-child { grid-column: auto; } .site-nav { display: none; } .menu-toggle { display: block; } }',
-  '@media (max-width: 620px) { .site-header .button { display: none; } .hero.split .wrap, .about, .menu, .grid, .grid.steps.n3, .grid.n2, .grid.n4, .grid.n5 { grid-template-columns: minmax(0, 1fr); } .hero .frame { aspect-ratio: 4 / 3; } .about.flip .frame { order: 0; } .hero .button { width: 100%; } .chart-list li { grid-template-columns: minmax(0, 1fr) auto; } .chart-list meter { grid-column: 1 / -1; grid-row: 2; } }',
+  '@media (max-width: 620px) { .site-header .button { display: none; } .hero.split .wrap, .about, .menu, .grid, .grid.steps.n3, .grid.n2, .grid.n4, .grid.n5 { grid-template-columns: minmax(0, 1fr); } .hero .frame, .hero.center .frame { aspect-ratio: 4 / 3; } .backdrop::after { background: var(--deep); opacity: .8; } .about.flip .frame { order: 0; } .hero .button { width: 100%; } .chart-list li { grid-template-columns: minmax(0, 1fr) auto; } .chart-list meter { grid-column: 1 / -1; grid-row: 2; } }',
   '@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .button, .card { transition: none; } }',
 ];
 
@@ -271,7 +273,12 @@ const kinds = {
   steps: { limit: 6, nav: 'How it works', item: ([title, text]) => [clean(title, 70), clean(text, 220)] },
   prices: { limit: 10, nav: 'Prices', item: ([title, text, price]) => [clean(title, 70), clean(text, 180), clean(price, 30)] },
   plans: { limit: 3, nav: 'Plans', item: ([title, price, text, points]) => [clean(title, 50), clean(price, 30), clean(text, 160), list(points).map(point => clean(point, 80)).filter(Boolean).slice(0, 6)] },
-  gallery: { limit: 6, nav: 'Work', item: ([title, text, icon]) => [clean(title, 70), clean(text, 120), clean(icon, 20).toLowerCase()] },
+  gallery: { limit: 6, nav: 'Work', item: ([title, text, icon, photo]) => {
+    // Models sometimes leave out the icon, which puts the photo description in its place.
+    const shifted = !photo && /\S+\s+\S+\s+\S+/.test(icon ?? '');
+    const description = clean(shifted ? icon : photo, 240);
+    return [clean(title, 70), clean(text, 120), shifted ? '' : clean(icon, 20).toLowerCase(), ...(description ? [description] : [])];
+  } },
   quotes: { limit: 3, nav: 'Reviews', item: ([text, name]) => [clean(text, 300), clean(name, 80)] },
   stats: { limit: 4, nav: 'Results', item: ([value, label]) => [clean(value, 16), clean(label, 60)] },
   faq: { limit: 6, nav: 'Questions', item: ([question, answer]) => [clean(question, 140), clean(answer, 400)] },
@@ -285,7 +292,7 @@ function normalizeSection(raw) {
   const type = choice(raw?.type, Object.keys(kinds), null);
   if (!type) return null;
   const section = { type };
-  for (const [field, limit] of [['title', 90], ['text', type === 'about' ? 600 : 240], ['nav', 18], ['button', 32], ['icon', 20]]) {
+  for (const [field, limit] of [['title', 90], ['text', type === 'about' ? 600 : 240], ['nav', 18], ['button', 32], ['icon', 20], ...(type === 'about' ? [['photo', 240]] : [])]) {
     const value = clean(raw[field], limit);
     if (value) section[field] = field === 'icon' ? value.toLowerCase() : value;
   }
@@ -296,6 +303,25 @@ function normalizeSection(raw) {
     (type !== 'chart' || Number.isFinite(second) && second >= 0 && second <= 1e12) &&
     (!['faq', 'contact', 'stats'].includes(type) || second)).slice(0, kind.limit);
   return section.items.length ? section : null;
+}
+
+const pictureName = /^(?:hero|about|work-[1-6])$/;
+const pictureId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+// The photos a page asks for. Names match the image files in an exported site.
+export function pagePhotos(raw) {
+  const page = normalizePage(raw);
+  if (!page) return [];
+  const about = page.sections.find(section => section.type === 'about');
+  const gallery = page.sections.find(section => section.type === 'gallery');
+  return [
+    { name: 'hero', text: page.photo, size: page.layout === 'split' ? '1024*1024' : '1280*720' },
+    { name: 'about', text: about?.photo, size: '1024*768' },
+    // Models often skip the gallery descriptions. The title and detail say enough, unless the page has no photos at all.
+    ...(gallery?.items ?? []).map(([title, copy, , description], index) => ({
+      name: 'work-' + (index + 1), text: description || page.photo && [title, copy].filter(Boolean).join(', '), size: '1024*768',
+    })),
+  ].filter(photo => photo.text);
 }
 
 // Accepts the current shape or a page saved before sections existed. Returns null when there is nothing to show.
@@ -323,12 +349,16 @@ export function normalizePage(raw) {
     layout: choice(raw.layout, pageLayouts, 'split'), headline: clean(raw.headline, 110) || title,
     sections: raw.sections.map(normalizeSection).filter(Boolean).slice(0, 9),
   };
-  for (const [field, limit] of [['tagline', 60], ['text', 300], ['button', 32], ['button2', 32], ['icon', 20]]) {
+  for (const [field, limit] of [['tagline', 60], ['text', 300], ['button', 32], ['button2', 32], ['icon', 20], ['photo', 240]]) {
     const value = clean(raw[field], limit);
     if (value) page[field] = field === 'icon' ? value.toLowerCase() : value;
   }
   if (choice(raw.pages, ['one'], '')) page.pages = 'one';
   page.points = list(raw.points).map(point => clean(point, 60)).filter(Boolean).slice(0, 3);
+  if (raw.pictures && typeof raw.pictures === 'object') {
+    const saved = Object.entries(raw.pictures).filter(([name, id]) => pictureName.test(name) && pictureId.test(id));
+    if (saved.length) page.pictures = Object.fromEntries(saved);
+  }
   return page.sections.length || page.text ? page : null;
 }
 
@@ -374,7 +404,7 @@ export function pageOutline(raw) {
   const page = normalizePage(raw);
   if (!page) return '';
   const cell = value => String(value).replace(/\|/g, '/');
-  return [{ type: 'site', ...page }, ...page.sections].map(({ type, items = [], points = [], sections, ...fields }) => [
+  return [{ type: 'site', ...page }, ...page.sections].map(({ type, items = [], points = [], sections, pictures, ...fields }) => [
     '# ' + type, ...Object.entries(fields).map(([key, value]) => key + ': ' + value),
     ...(points.length ? ['points: ' + points.map(cell).join(' | ')] : []),
     ...items.map(item => '- ' + item.map(value => cell(Array.isArray(value) ? value.join('; ') : value)).join(' | ')),
@@ -461,7 +491,7 @@ export function sitePages(raw) {
   return [{ name: 'index', label: 'Home', sections: [...home, cta] }, ...inner];
 }
 
-function renderer(raw, embedded) {
+function renderer(raw, embedded, photos) {
   const page = normalizePage(raw) ?? buildPage('');
   const pages = sitePages(page);
   const several = pages.length > 1;
@@ -469,14 +499,24 @@ function renderer(raw, embedded) {
   const text = escapeHtml;
   const lead = pickIcon(page.icon, [page.tagline, page.title, page.headline, page.text].join(' '));
   const images = new Map();
-  // Exported pages load artwork from image files. The preview cannot load files, so it draws the same artwork in place.
-  const picture = (name, art) => {
+  // Exported pages load pictures from image files. The preview cannot load files, so it holds the same pictures in place.
+  const photo = (name, description) => {
+    const saved = photos[page.pictures?.[name]];
+    if (!saved) return '';
+    const path = 'images/' + name + '.' + saved.extension;
+    if (!embedded) images.set(path, saved.bytes);
+    return '<img class="art" src="' + escapeHtml(embedded ? saved.url : path) + '" alt="' + escapeHtml(description || '') + '">';
+  };
+  const picture = (name, art, description) => {
+    const image = photo(name, description);
+    if (image) return image;
     if (embedded) return art;
     const colors = palettes[page.color];
-    if (!images.has(name)) images.set(name, art.replace('<svg class="art"', '<svg xmlns="http://www.w3.org/2000/svg"').replace(' aria-hidden="true"', '')
+    const path = 'images/' + name + '.svg';
+    if (!images.has(path)) images.set(path, art.replace('<svg class="art"', '<svg xmlns="http://www.w3.org/2000/svg"').replace(' aria-hidden="true"', '')
       .replace(/class="f-([a-z]+)"/g, (match, color) => 'fill="' + colors[paletteVars.indexOf(color)] + '"')
-      .replace('class="drawn"', 'fill="none" stroke="' + colors[paletteVars.indexOf('accent')] + '" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"'));
-    return '<img class="art" src="images/' + name + '.svg" alt="">';
+      .replace('class="drawn"', 'fill="none" stroke="' + colors[paletteVars.indexOf('accent')] + '" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"') + '\n');
+    return '<img class="art" src="' + path + '" alt="">';
   };
   // A preview lives at about:srcdoc. A bare fragment there would load the workspace address and blank the page.
   const at = target => 'href="' + (embedded ? 'about:srcdoc' : '') + '#' + target + '"';
@@ -529,14 +569,14 @@ function renderer(raw, embedded) {
         return compact ? '<div class="aside">' + '<div>' + heading(section) + more(section) + '</div><ul class="lines" role="list">' + items.join('') + '</ul></div>' : heading(section) + grid(section, '', items) + more(section);
       },
       about: section => '<div class="about' + (abouts++ % 2 ? '' : ' flip') + '"><div><h2>' + text(section.title) + '</h2>' + paragraph(section.text) + ticks(section.points, 'points') + more(section) +
-        '</div><div class="frame">' + picture(section.type, tile(pickIcon(section.icon, section.title + ' ' + (section.text || '')), page.title + section.title)) + '</div></div>',
+        '</div><div class="frame">' + picture(section.type, tile(pickIcon(section.icon, section.title + ' ' + (section.text || '')), page.title + section.title), section.photo) + '</div></div>',
       steps: section => heading(section) + grid(section, 'steps', section.items.map(([title, copy]) => '<li><h3>' + text(title) + '</h3>' + paragraph(copy) + '</li>')),
       prices: section => heading(section) + '<ul class="menu" role="list">' + section.items.map(([title, copy, price]) => '<li><h3>' + text(title) + '</h3>' +
         (price ? '<span class="price">' + text(price) + '</span>' : '') + paragraph(copy) + '</li>').join('') + '</ul>' + more(section),
       plans: section => heading(section) + grid(section, '', section.items.map(([title, price, copy, points]) => '<li class="card plan"><h3>' + text(title) + '</h3>' +
         (price ? '<p class="amount">' + text(price) + '</p>' : '') + paragraph(copy) + ticks(points, 'points') + link(goal, section.button || page.button || 'Get started') + '</li>')),
-      gallery: section => heading(section) + grid(section, 'gallery', section.items.map(([title, copy, icon], index) => '<li><figure><div class="frame">' +
-        picture('work-' + (index + 1), tile(pickIcon(icon, title + ' ' + copy, index), page.title + title + index)) + '</div><figcaption>' + text(title) + (copy ? '<span>' + text(copy) + '</span>' : '') + '</figcaption></figure></li>')) + more(section),
+      gallery: section => heading(section) + grid(section, 'gallery', section.items.map(([title, copy, icon, description], index) => '<li><figure><div class="frame">' +
+        picture('work-' + (index + 1), tile(pickIcon(icon, title + ' ' + copy, index), page.title + title + index), description) + '</div><figcaption>' + text(title) + (copy ? '<span>' + text(copy) + '</span>' : '') + '</figcaption></figure></li>')) + more(section),
       quotes: section => heading(section) + grid(section, '', section.items.map(([copy, name]) => '<li class="card"><blockquote class="quote"><p>' + text(copy) + '</p>' +
         (name ? '<footer>' + text(name) + '</footer>' : '') + '</blockquote></li>')),
       stats: section => heading(section) + '<dl class="stats">' + section.items.map(([value, label]) => '<div><dt>' + text(label) + '</dt><dd>' + text(value) + '</dd></div>').join('') + '</dl>',
@@ -562,13 +602,14 @@ function renderer(raw, embedded) {
     const action = page.button || 'Learn more';
     const primary = destination(action, start);
     const second = page.button2 ? destination(page.button2, primary === goal ? start : goal) : '';
+    const main = home && page.layout !== 'split' ? photo('hero', page.photo) : '';
     const intro = home ? [
-      '    <section class="hero ' + page.layout + '">' + (page.layout === 'split' ? '' : ripples(page.layout === 'cover' ? lead : '')) + '<div class="wrap"><div>' +
+      '    <section class="hero ' + page.layout + '">' + (page.layout === 'split' ? '' : page.layout === 'cover' && main ? '<div class="backdrop">' + main + '</div>' : ripples(page.layout === 'cover' ? lead : '')) + '<div class="wrap"><div>' +
         (page.tagline ? '<p class="eyebrow">' + text(page.tagline) + '</p>' : ''),
       '      <h1>' + text(page.headline) + '</h1>',
       (page.text ? '      <p class="lead">' + text(page.text) + '</p>' : '') + '<div class="actions">' + link(primary, action) +
         (second && second !== primary ? link(second, page.button2, ' plain') : '') + '</div>' + ticks(page.points, 'ticks') + '</div>' +
-        (page.layout === 'split' ? '<div class="frame">' + picture('hero', mosaic(lead, page.title)) + '</div>' : '') + '</div></section>',
+        (page.layout === 'split' ? '<div class="frame">' + picture('hero', mosaic(lead, page.title), page.photo) + '</div>' : page.layout === 'center' && main ? '<div class="frame">' + main + '</div>' : '') + '</div></section>',
     ] : ['    <section class="page-top"><div class="wrap"><p class="eyebrow">' + text(page.title) + '</p>',
       '      <h1>' + text(entry.title || entry.label) + '</h1>' + (entry.text ? '<p class="lead">' + text(entry.text) + '</p>' : '') + '</div></section>'];
     return [
@@ -588,12 +629,13 @@ const previewStyles = [
   '.several:not(:has(.page :target)):not(:has(.page:target)) .page:first-of-type { display: block; }',
 ].map(rule => '    ' + rule).join('\n');
 
-export function artifactHtml(raw) {
-  const { page, pages, several, renderPage } = renderer(raw, true);
+// Photos are keyed by picture ID. Each has a data URL for the preview, and bytes with a file extension for the export.
+export function artifactHtml(raw, photos = {}) {
+  const { page, pages, several, renderPage } = renderer(raw, true, photos);
   return [
     '<!doctype html>', '<html lang="en">', '<head>', '  <meta charset="utf-8">',
     '  <meta name="viewport" content="width=device-width, initial-scale=1">',
-    '  <meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'">',
+    '  <meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; form-action \'none\'">',
     '  <title>' + escapeHtml(page.title) + '</title>', '  <style>', previewStyles, '  </style>', '</head>',
     '<body class="s-' + page.style + ' c-' + page.color + (several ? ' several' : '') + '" id="top">',
     ...pages.map(entry => '<div class="page" id="page-' + entry.name + '">\n' + renderPage(entry) + '\n</div>'),
@@ -628,8 +670,8 @@ if (menu) {
 `;
 
 // A complete static website: one HTML file per page, with shared styles, script and images in their own folders.
-export function siteFiles(raw) {
-  const { page, pages, several, lead, images, renderPage } = renderer(raw, false);
+export function siteFiles(raw, photos = {}) {
+  const { page, pages, several, lead, images, renderPage } = renderer(raw, false, photos);
   const html = pages.map(entry => ({ path: entry.name + '.html', content: [
     '<!doctype html>', '<html lang="en">', '<head>', '  <meta charset="utf-8">', '  <meta name="viewport" content="width=device-width, initial-scale=1">',
     '  <title>' + escapeHtml(entry.name === 'index' ? page.title + (page.tagline ? ' | ' + page.tagline : '') : entry.label + ' | ' + page.title) + '</title>',
@@ -638,17 +680,17 @@ export function siteFiles(raw) {
     '<body class="s-' + page.style + '" id="top">', renderPage(entry), '</body>', '</html>', '',
   ].join('\n') }));
   const colors = palettes[page.color];
-  images.set('icon', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="' + colors[6] + '"/><path transform="translate(8 8)" d="' + icons[lead] +
-    '" fill="none" stroke="' + colors[7] + '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+  images.set('images/icon.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="' + colors[6] + '"/><path transform="translate(8 8)" d="' + icons[lead] +
+    '" fill="none" stroke="' + colors[7] + '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>\n');
   const used = styles.filter(rule => !/^\.s-/.test(rule) || rule.startsWith('.s-' + page.style + ' '));
   return [
     ...html,
     { path: 'css/styles.css', content: formatCss([paletteRule(':root', page.color), ...used]) },
     { path: 'js/main.js', content: siteScript },
-    ...[...images].map(([name, content]) => ({ path: 'images/' + name + '.svg', content: content + '\n' })),
+    ...[...images].map(([path, content]) => ({ path, content })),
     { path: 'README.md', content: ['# ' + page.title, '', 'A static website made with Morphly. Open `index.html` in a browser to view it.', '', '## Files', '',
       ...pages.map(entry => '- `' + entry.name + '.html`: ' + entry.label + ' page'), '- `css/styles.css`: colors, type and layout. Change the values under `:root` to recolor the site.',
-      '- `js/main.js`: the mobile menu', '- `images/`: artwork and the browser icon. Replace these with your own photos.', '', '## Publish', '',
+      '- `js/main.js`: the mobile menu', '- `images/`: ' + (page.pictures ? 'AI-made photos' : 'artwork') + ' and the browser icon. Replace these with your own photos.', '', '## Publish', '',
       'Upload the whole folder to any static host, such as Vercel, Netlify, GitHub Pages or your own web server. There is nothing to install or build.', '',
       'Check every fact in the text before you publish.', ''].join('\n') },
   ];
@@ -659,5 +701,6 @@ export function buildSummary(raw) {
   const names = pages.map(entry => entry.label);
   const made = names.length > 1 ? 'I built ' + raw.title + ' with ' + names.length + ' pages: ' + names.slice(0, -1).join(', ') + ' and ' + names.at(-1) + '.' : 'I built ' + raw.title + ' as a one-page site.';
   const missing = raw.sections.some(section => section.type === 'contact') ? '' : ' Send me your phone number, email or address to add contact details.';
-  return made + ' Open Code to see the project files or download them.' + missing + '\n\nCheck the text before you publish, because I may have assumed some details.';
+  return made + ' Open Code to see the project files or download them.' + missing + '\n\nCheck the text before you publish, because I may have assumed some details.' +
+    (raw.pictures ? ' The photos are AI-made examples, so replace any that should show your real work, place or team.' : '');
 }

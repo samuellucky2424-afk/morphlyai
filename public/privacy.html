@@ -17,8 +17,8 @@
   <main id="main" class="wrap policy">
     <header>
       <h1>Privacy Policy</h1>
-      <p>Effective December 25, 2026</p>
-      <p>This policy covers the Morphly AI workspace at ai.morphly.fun, including chat, web research, the website builder, and your credit wallet.</p>
+      <p>Effective December 28, 2026</p>
+      <p>This policy covers the Morphly AI workspace at ai.morphly.fun, including chat, web research, the website builder, Code mode, and your credit wallet.</p>
     </header>
     <section class="section">
       <h2>Sign in with Google</h2>
@@ -38,6 +38,12 @@
       <p>Morphly stores information needed to run your workspace, including your account email, conversation history, saved memories, credit balances, usage, payment references, and feedback you submit. The workspace uses a session cookie to keep you signed in, and browser storage remembers choices such as your theme.</p>
       <p>Vercel hosts the workspace. Supabase handles authentication and workspace storage, and Resend delivers account emails. When you request an AI response, the configured inference provider processes your prompt and relevant context. Web Research sends a search query to the configured search provider. When you buy credits, Bachs collects payment details in its hosted checkout and reports the payment status to Morphly.</p>
       <p>Morphly uses protected identifiers derived from network and account information to limit signup abuse. For referral rewards, Morphly stores a protected identifier derived from payment-source information supplied by Bachs to prevent repeat or self-referrals. Morphly stores the derived identifier in place of raw payment instrument details.</p>
+    </section>
+    <section class="section">
+      <h2>Code mode</h2>
+      <p>Code mode lets the AI write files and run commands for you. These run in Vercel Sandbox, a separate cloud computer provided by Vercel. Each conversation has its own sandbox. Vercel receives the commands and files the AI creates there, which can include content from your prompts and conversation. Your Morphly sign-in, payment details and account credentials are not placed in the sandbox.</p>
+      <p>Commands can connect to a limited set of services, currently npm, PyPI and GitHub, to download software. Those services receive the requests that commands send to them. If the AI searches the web in Code mode, the search query goes to the configured search provider.</p>
+      <p>The sandbox stops after each message. Vercel keeps its files so you can continue the conversation, and the saved copy expires 7 days after your last Code message in it. Morphly saves the commands and a shortened copy of their output and files in your conversation history. Do not put passwords, access keys or other secrets in Code mode.</p>
     </section>
     <section class="section">
       <h2>Manage your information</h2>

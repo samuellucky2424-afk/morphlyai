@@ -416,13 +416,17 @@ function renderMessages(scroll) {
     inner.append(message);
   }
   if (busy?.threadId === activeId) {
-    const liveRun = liveMode || previewModel && ['chat', 'reason', 'research'].includes(busy.request.mode);
     if (busy.steps?.length) inner.append(renderSteps(busy.steps));
-    const status = researchStages[busy.researchStage] || (busy.steps?.length ? 'Morphly is working…' : '') || (liveRun ? 'Waiting for the model…'
-      : busy.jobId ? 'Morphly is working…' : 'Starting demo run…');
-    inner.append(busy.partial
-      ? element('div', 'streaming-answer', busy.partial)
-      : element('p', 'pending-message', status));
+    if (busy.partial) inner.append(element('div', 'streaming-answer', busy.partial));
+    else {
+      const stage = researchStages[busy.researchStage];
+      const pending = element('p', 'pending-message');
+      const dots = element('span', 'typing-dots');
+      dots.setAttribute('aria-hidden', 'true');
+      dots.append(element('span'), element('span'), element('span'));
+      pending.append(dots, element('span', stage ? '' : 'sr-only', stage || 'Morphly is replying'));
+      inner.append(pending);
+    }
   }
   list.replaceChildren(inner);
   if (scroll) list.scrollTop = list.scrollHeight;
@@ -579,7 +583,7 @@ function syncModelPanel(ready, featureAvailable) {
     label = activationBusy ? 'Starting…' : 'Check status';
   } else if (ready) {
     const remaining = Math.max(1, Math.ceil((Date.parse(modelState.activeUntil) - Date.now()) / 60000));
-    detail = hosted ? 'Usage is billed by token.' : busy ? 'Model active. The idle timer restarts after the reply.'
+    detail = hosted ? 'Usage is billed by token.' : busy ? 'Model active'
       : 'Model active · Sleeps in ' + remaining + ' min if idle.';
     if (!featureAvailable) detail += ' ' + modes[mode].label + ' is currently unavailable.';
     hideButton = true;

@@ -1824,6 +1824,7 @@ el('cancel-edit').addEventListener('click', () => {
   clearAttachment();
   if (previousFile) showAttachment(previousFile);
   setImages(previousImages || []);
+  setEditPart(null);
   syncComposer();
   promptInput.focus();
 });

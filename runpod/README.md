@@ -27,11 +27,11 @@ Code sends tool calls to the workspace, which runs them in a Vercel Sandbox. The
 
 ## Model files in the image
 
-The Docker build downloads the pinned model and projector, checks their hashes, and stores them in `/opt/model`. A worker loads them from its own disk, so a cold start skips the copy from the shared volume. If the files are missing, the worker falls back to the staged volume copy. `bake_model.py` runs before the code is copied, so code changes reuse the model layers.
+The Docker build downloads the pinned model and projector, checks their hashes, and stores them in `/opt/model`. A worker loads them from its own disk, so a cold start skips the copy from the shared volume. If the files are missing, the worker falls back to the staged volume copy. `bake_model.py` runs before the code is copied, so code changes reuse the model layers. Send `{"input":{"operation":"disk_check"}}` to time a read of the model from disk, without the loader, after it is dropped from memory. The result shows the slower wake-up of a worker that slept for hours.
 
 ## Images
 
-`vision.py` adds image reading. At startup the worker downloads the pinned `mmproj-model-bf16.gguf` (0.93 GB) to its own disk, checks the hash, and passes it to llama.cpp. If that fails, the worker starts without vision and text requests keep working. A chat or reasoning job can include `images`: one to three inline JPEG or PNG data URLs, which apply to the last user message. Web addresses and file paths are rejected.
+`vision.py` adds image reading. The pinned `mmproj-model-bf16.gguf` (0.93 GB) is in the image and is passed to llama.cpp at startup. If it cannot be loaded, the worker starts without vision and text requests keep working. Any job can include `images`: one to three inline JPEG or PNG data URLs, which apply to the last user message. Research works on text, so the model first describes the images and that description joins the question. Web addresses and file paths are rejected.
 
 Send `{"input":{"operation":"vision_check"}}` to a staging endpoint to ask about the bundled images in `vision_samples` and record GPU memory. `photo.jpg` is the CC0 coffee photo from scikit-image.
 

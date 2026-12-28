@@ -9,7 +9,7 @@ import { createPayments, sandboxBachsEnv } from './payments.js';
 import { imageRequestLimit, requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
 import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
 import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
-import { buildSummary } from '../public/artifact.js';
+import { applyEdit, buildSummary, editSummary, findPart } from '../public/artifact.js';
 import { createSitePictures, planPictures } from './site-pictures.js';
 import { claimSignupBonus, manageRunpodBudget, privateKey, promoEmail, requestNetwork } from './growth.js';
 
@@ -60,6 +60,16 @@ function publicJob(row) {
 // Images are not saved, so the history records only how many there were.
 function imageCount(count) {
   return count === 1 ? '1 image' : count + ' images';
+}
+
+function attachmentLabel(run) {
+  return [run.edit && 'Editing: ' + run.edit.label, run.images && imageCount(run.images.length), run.attachment?.name]
+    .filter(Boolean).join(', ').slice(0, 120) || null;
+}
+
+function pageSummary(row, page) {
+  const edit = row.dispatch_input?.edit;
+  return edit ? editSummary(row.dispatch_input.base, edit) : buildSummary(page);
 }
 
 function failureText(row) {
@@ -495,7 +505,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (activation) await sql`update morphly_workspace.runs set purpose = 'activation' where id = ${id}`;
       else await sql`
         insert into morphly_workspace.run_history(owner_id, thread_id, run_id, environment, prompt, attachment_name)
-        values(${owner}, ${run.threadId}, ${id}, ${environment}, ${run.prompt}, ${run.images ? imageCount(run.images.length) : run.attachment?.name ?? null})
+        values(${owner}, ${run.threadId}, ${id}, ${environment}, ${run.prompt}, ${attachmentLabel(run)})
       `;
       return { id, created: true };
     });
@@ -541,6 +551,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           ]),
         };
       });
+      if (run.edit && !findPart(prepared.currentPage, run.edit)) {
+        await settle(id, 'failed', 0, { error: 'That part is no longer on the page. Click the part again. Your reserved credits were returned.' });
+        return;
+      }
       prepared.sources = !hosted && run.mode === 'research' && !advancedResearch ? await inference.search(run.prompt) : [];
       if (!hosted && run.mode === 'research' && !advancedResearch && !prepared.sources?.length) {
         await settle(id, 'failed', 0, { error: 'Web Research found no usable sources. Your reserved credits were returned.' });
@@ -556,6 +570,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       update morphly_workspace.runs set status = 'dispatching',
         dispatch_input = ${sql.json({ sources: prepared.sources, sentAt: Date.now(), fastChat,
           ...(researchProfile && { researchProfile, researchStage: 'preparing' }),
+          ...(run.edit && { edit: run.edit, base: prepared.currentPage }),
           ...(toolToken && { toolHash: toHash(toolToken), codeSteps: [] }) })}
       where id = ${id} and status = 'reserved' returning id
     `);
@@ -689,6 +704,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       (run.mode !== 'research' || inference.canSearch)));
     if (paid && run.attachment) throw new PreviewError(400, 'Send a text prompt without the attachment.');
     if (run.images && (!live || hosted)) throw new PreviewError(400, 'Image reading is unavailable.');
+    if (run.edit && (!live || hosted)) throw new PreviewError(400, 'Editing one part is unavailable.');
     const claim = await reserve(owner, run, paid);
     if (claim.created && paid) await dispatch(owner, claim.id, run);
     if (claim.created && !paid) {
@@ -838,7 +854,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     await database(async sql => {
       const [settled] = await sql`
         select morphly_workspace.settle_run(${row.id}, 'complete', ${modes.build.charge},
-          ${sql.json({ text: buildSummary(page), artifact: page })}) as applied
+          ${sql.json({ text: pageSummary(row, page), artifact: page })}) as applied
       `;
       if (!settled.applied) return;
       if (activityAt) await sql`update morphly_workspace.runs set activity_at = ${activityAt} where id = ${row.id}`;
@@ -899,9 +915,14 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (row.purpose === 'activation') {
         output = text ? { activated: true } : null;
       } else if (live && row.mode === 'build') {
-        const artifact = generatedPage(text);
+        const { base, edit } = row.dispatch_input ?? {};
+        const artifact = edit ? applyEdit(base, edit, text) : generatedPage(text);
         if (artifact && !cancel && await startPictures(row, artifact, activityTime(row, provider))) return;
-        output = artifact ? { text: buildSummary(artifact), artifact } : null;
+        output = artifact ? { text: pageSummary(row, artifact), artifact } : null;
+        if (!artifact && edit && text) {
+          await settle(row.id, 'failed', 0, { error: 'The page did not change. Describe what this part should say or show. Your reserved credits were returned.' });
+          return;
+        }
       } else if (live && row.mode === 'image') {
         const imageUrl = generatedImage(provider.output);
         output = imageUrl ? { text: 'Your image is ready.', imageUrl } : null;

@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
 import { codeToolPath } from './code-tools.js';
 import { searchBrave } from './inference.js';
@@ -83,11 +84,18 @@ export function validateRun(body) {
   }
   const images = body.images;
   if (images !== undefined) {
-    if (!['chat', 'reason'].includes(body.mode)) throw new PreviewError(400, 'Images work in Chat and Deep Reasoning.');
     if (!Array.isArray(images) || images.length < 1 || images.length > 3 ||
         images.some(image => typeof image !== 'string' || image.length > 1_400_000 || !imageData.test(image))) {
       throw new PreviewError(400, 'Attach up to three JPEG or PNG images.');
     }
+  }
+  const edit = body.edit;
+  if (edit !== undefined && (body.mode !== 'build' || !edit || !editTypes.includes(edit.type) ||
+      !Number.isInteger(edit.section) || edit.section < -1 || edit.section > 8 ||
+      (edit.item !== undefined && (!Number.isInteger(edit.item) || edit.item < 0 || edit.item > 9)) ||
+      (edit.piece !== undefined && !editPieces.includes(edit.piece)) ||
+      typeof edit.label !== 'string' || !edit.label || edit.label.length > 80 || /[\x00-\x1f]/.test(edit.label))) {
+    throw new PreviewError(400, 'Choose a part of the website to change.');
   }
   return {
     requestId: body.requestId, threadId: body.threadId, mode: body.mode, prompt,
@@ -95,6 +103,7 @@ export function validateRun(body) {
     ...(body.researchProfile !== undefined && { researchProfile: body.researchProfile }),
     ...(body.quality !== undefined ? { quality: body.quality } : {}),
     ...(images && { images }),
+    ...(edit && { edit: { section: edit.section, type: edit.type, item: edit.item, piece: edit.piece, label: edit.label } }),
   };
 }
 
@@ -170,6 +179,7 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env, t
         if (env.MORPHLY_LIVE === '1') throw new PreviewError(401, 'Log in to use Morphly.');
         const run = validateRun(await requestJson(request));
         if (run.images) throw new PreviewError(400, 'Images need the live model.');
+        if (run.edit) throw new PreviewError(400, 'Editing one part needs the live model.');
         if (modes[run.mode].limited) throw new PreviewError(403, modes[run.mode].label + ' is unavailable for this account.');
         const output = await demoProvider.run(run, request.signal);
         return send({

@@ -75,6 +75,11 @@
           <section class="template-library" id="template-library" hidden>
             <h1>Templates</h1>
             <p>Start with a prompt and make it yours.</p>
+            <div class="template-images" id="template-images" hidden>
+              <button class="text-button attach" type="button" id="template-attach"><span data-icon="image"></span><span>Add image</span></button>
+              <div class="image-chips" id="template-chips" role="group" aria-label="Attached images" hidden></div>
+              <p id="template-error" class="form-error" role="status" hidden></p>
+            </div>
             <div id="template-grid" class="template-grid"></div>
           </section>
           <div class="composer-wrap" id="composer-wrap">
@@ -104,6 +109,10 @@
                 <span role="status" id="edit-status-text">Send this revision as a new turn.</span>
                 <button class="text-button" type="button" id="cancel-edit">Cancel edit</button>
               </div>
+              <div class="edit-tag" id="edit-tag" hidden>
+                <span data-icon="edit"></span><span id="edit-tag-label"></span>
+                <button type="button" class="icon-button" id="remove-edit-tag" aria-label="Stop editing this part" data-icon="close"></button>
+              </div>
               <label class="sr-only" for="prompt">Prompt</label>
               <textarea rows="2" maxlength="6000" id="prompt" placeholder="Ask anything"></textarea>
               <div class="attachment-chip" id="attachment-chip" hidden>
@@ -113,7 +122,7 @@
               <div class="image-chips" id="image-chips" role="group" aria-label="Attached images" hidden></div>
               <div class="composer-tools">
                 <input id="attachment" type="file" accept=".txt,.md,.csv,.json,.log,text/plain" multiple hidden>
-                <button class="icon-button attach" type="button" id="attach" aria-label="Attach a text file" title="Attach a text file" data-icon="paperclip"></button>
+                <button class="text-button attach" type="button" id="attach"><span id="attach-icon" data-icon="paperclip"></span><span id="attach-label">Attach file</span></button>
                 <button class="text-button enhance-prompt" type="button" id="enhance-prompt" title="Refine the draft in the composer" disabled><span data-icon="reason"></span><span id="enhance-prompt-label">Enhance prompt</span></button>
                 <span class="composer-cost" id="composer-cost"></span>
                 <button class="send" type="submit" id="send" aria-label="Send prompt" title="Send prompt" data-icon="send" disabled></button>
@@ -134,6 +143,7 @@
               <button id="preview-tab" aria-pressed="true">Preview</button>
               <button id="code-tab" aria-pressed="false">Code</button>
             </div>
+            <button class="text-button edit-toggle" id="edit-toggle" aria-pressed="false" hidden><span data-icon="edit"></span><span id="edit-toggle-label">Edit</span></button>
             <button class="text-button preview-copy" id="copy-code" hidden><span data-icon="copy"></span><span>Copy file</span></button>
             <button class="text-button" id="download-site"><span data-icon="download"></span><span>Download</span></button>
           </div>
@@ -141,7 +151,12 @@
             <span class="traffic traffic-red"></span><span class="traffic traffic-amber"></span><span class="traffic traffic-green"></span>
             <span class="preview-address">preview.local</span>
           </div>
-          <iframe id="preview-frame" title="Generated website preview" sandbox referrerpolicy="no-referrer"></iframe>
+          <p class="edit-hint" id="edit-hint" role="status" hidden></p>
+          <div class="preview-stage" id="preview-stage">
+            <iframe id="preview-frame" title="Generated website preview" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
+            <div class="edit-layer" id="edit-layer" tabindex="0" role="application" aria-label="Choose a part of the website to edit. Use the up and down arrow keys, then Enter." hidden><div id="edit-spacer"></div></div>
+            <div class="edit-box" id="edit-box" hidden></div>
+          </div>
           <div id="code-output" class="code-files" hidden>
             <nav id="file-list" class="file-list" aria-label="Project files"></nav>
             <pre class="code-output" tabindex="0"><code id="source-code"></code><img id="source-image" alt="" hidden></pre>

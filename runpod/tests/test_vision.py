@@ -58,7 +58,34 @@ class VisionTests(unittest.TestCase):
             self.assertEqual(seen, [])
         for images in ([], [url(png(5, 5))] * 4, "x"):
             self.assertIn("error", self.run_job(images)[0][0])
-        self.assertIn("error", self.run_job([url(png(5, 5))], research_mode="web")[0][0])
+
+    def test_shows_images_to_code_and_describes_them_for_research(self):
+        seen = []
+
+        def complete(messages, options, timeout):
+            seen.append(messages)
+            return {"choices": [{"message": {"content": "A Honda generator, model EU22i."}, "finish_reason": "stop"}]}
+
+        images = [url(png(5, 5))]
+        code = {"run": "12345678-1234-4234-8234-123456789012", "token": "a" * 64, "tools": ["run_command"], "max_steps": 3}
+        with patch.dict("os.environ", {"MORPHLY_TOOL_ORIGIN": "https://example.com"}), patch.object(worker, "research_completion", complete):
+            output, _ = self.run_job(images, code=code)
+        self.assertEqual(output[-1]["answer"], "A Honda generator, model EU22i.")
+        self.assertEqual([part["type"] for part in seen[0][1]["content"]], ["image_url", "text"])
+
+        asked = []
+
+        def research(question, mode, *_):
+            asked.append(question)
+            yield {"answer": "ok"}
+
+        with patch.dict("os.environ", {"RESEARCH_SERVICE_ORIGIN": "https://example.com", "RESEARCH_SERVICE_TOKEN": "t"}), \
+                patch.object(worker, "research_completion", complete), patch.object(worker, "run_research", research):
+            self.assertEqual(self.run_job(images, research_mode="web")[0], [{"answer": "ok"}])
+            self.assertEqual(asked, ["What is this?\n\nWhat the attached images show:\nA Honda generator, model EU22i."])
+            with patch.object(worker, "research_completion", side_effect=OSError("busy")):
+                self.assertEqual(self.run_job(images, research_mode="web")[0],
+                                 [{"research_stage": "failed", "error": "The attached images could not be read."}])
 
     def test_reports_missing_vision_and_keeps_text_working(self):
         self.assertEqual(self.run_job([url(png(5, 5))], ready=False), ([{"error": "Image reading is unavailable."}], []))
@@ -101,6 +128,8 @@ class VisionTests(unittest.TestCase):
             self.assertEqual(vision.fetch_projector(Path(folder, "cache"), time.monotonic() + 5), Path(folder, "p.gguf"))
             worker.read_ahead(worker.baked_model())
             self.assertIn("Read the model", log.call_args.args[0])
+            [output] = worker.handler({"input": {"operation": "disk_check"}})
+            self.assertEqual(set(output["disk_check"]), {"in_memory", "from_disk"})
 
     def test_stops_the_build_when_a_download_does_not_match(self):
         data = b"projector"
@@ -117,7 +146,8 @@ class VisionTests(unittest.TestCase):
         with patch.object(worker, "ensure_llama"), patch.object(worker, "vision_ready", True), \
                 patch.object(worker, "infer", return_value={"answer": "ok"}) as infer, patch.object(worker, "gpu_snapshot", return_value={}):
             [output] = worker.handler({"input": {"operation": "vision_check"}})
-        self.assertEqual([result["answer"] for result in output["vision_check"]], ["ok"] * 5)
+        self.assertEqual([result.get("answer") for result in output["vision_check"]], ["ok"] * 5 + [None])
+        self.assertIn("error", output["vision_check"][-1])
         self.assertEqual(len(infer.call_args.args[0][-1]["content"]), 4)
 
     def test_leaves_room_for_text(self):

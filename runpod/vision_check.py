@@ -17,7 +17,7 @@ def sample_url(name):
     return f"data:image/{kind};base64," + base64.b64encode((SAMPLES / name).read_bytes()).decode()
 
 
-def run_checks(ask, measure):
+def run_checks(ask, extra, measure):
     results = []
     for name, question in CHECKS:
         started = time.monotonic()
@@ -26,4 +26,8 @@ def run_checks(ask, measure):
     started = time.monotonic()
     several = ask("Describe each image in one short sentence, in order.", [sample_url(name) for name, _ in CHECKS[:3]])
     results.append({"image": "three together", "seconds": round(time.monotonic() - started, 1), **several})
+    try:
+        results.append({"image": "receipt.jpg in Research and Code", **extra([sample_url("receipt.jpg")])})
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
+        results.append({"error": f"Research or Code check failed: {type(error).__name__}"})
     return {"vision_check": results, **measure()}

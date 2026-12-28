@@ -360,7 +360,7 @@ export function normalizePage(raw) {
   }
   if (choice(raw.pages, ['one'], '')) page.pages = 'one';
   page.points = list(raw.points).map(point => clean(point, 60)).filter(Boolean).slice(0, 3);
-  const next = list(raw.next).filter(Array.isArray).map(([label, question]) => [clean(label, 70).replace(/[.?!:]+$/, ''), clean(question, 160)])
+  const next = list(raw.next).filter(Array.isArray).map(([label, question, details]) => [clean(label, 70).replace(/[.?!:]+$/, ''), clean(question, 160), ...(details ? [clean(details, 300)] : [])])
     .filter(([label, question]) => label && question && !needsBackend(label)).slice(0, 3);
   if (next.length) page.next = next;
   if (raw.pictures && typeof raw.pictures === 'object') {
@@ -374,7 +374,7 @@ const splitList = value => value.split(/\s*[;•]\s*/).filter(Boolean);
 
 // The model writes a short outline: a "# type" line, "key: value" lines, then "- a | b | c" items.
 // Each line stands alone, so a slip or a reply that is cut off costs one line instead of the page.
-function parseOutline(text) {
+function parseBlocks(text) {
   const blocks = [];
   let block = null;
   for (const line of text.split(/\r?\n/)) {
@@ -390,15 +390,18 @@ function parseOutline(text) {
     if (item) block.items.push(item[1].split('|').map(part => part.replace(/\*\*/g, '').trim()));
     else if (field && field[1].toLowerCase() !== 'items') block[field[1].toLowerCase()] = field[2].replace(/\*\*/g, '').trim();
   }
-  const [site, ...sections] = blocks;
-  if (site?.type !== 'site') return null;
   for (const entry of blocks) {
     const points = typeof entry.points === 'string' ? entry.points.split(/\s*[|;•]\s*/).filter(Boolean) : [];
     entry.points = points.length ? points : entry.items.map(([point]) => point);
     if (entry.type === 'plans') entry.items = entry.items.map(([title, price, copy, included = '']) => [title, price, copy, splitList(included)]);
     if (entry.type === 'chart') entry.items = entry.items.map(([label, value = '']) => [label, value === '' ? NaN : Number(value.replace(/[,%\s]/g, ''))]);
   }
-  return { ...site, sections };
+  return blocks;
+}
+
+function parseOutline(text) {
+  const [site, ...sections] = parseBlocks(text);
+  return site?.type === 'site' ? { ...site, sections } : null;
 }
 
 export function parsePage(text) {
@@ -411,12 +414,100 @@ export function parsePage(text) {
 export function pageOutline(raw) {
   const page = normalizePage(raw);
   if (!page) return '';
+  return outlineBlocks([{ type: 'site', ...page }, ...page.sections]);
+}
+
+function outlineBlocks(blocks) {
   const cell = value => String(value).replace(/\|/g, '/');
-  return [{ type: 'site', ...page }, ...page.sections].map(({ type, items = [], points = [], sections, pictures, next, ...fields }) => [
+  return blocks.map(({ type, items = [], points = [], sections, pictures, next, ...fields }) => [
     '# ' + type, ...Object.entries(fields).map(([key, value]) => key + ': ' + value),
     ...(points.length ? ['points: ' + points.map(cell).join(' | ')] : []),
     ...items.map(item => '- ' + item.map(value => cell(Array.isArray(value) ? value.join('; ') : value)).join(' | ')),
   ].join('\n')).join('\n\n');
+}
+
+// The parts of a page the owner can select in the preview. Section -1 is the top of the site: its name, headline and look.
+export const editPieces = ['photo', 'heading', 'button', 'icon', 'text'];
+export const editTypes = ['site', ...Object.keys(kinds)];
+
+// Reads a mark from the preview, such as "3.1" for the second item of the fourth section.
+export function partFromMark(raw, mark, piece) {
+  const [section, item] = mark.split('.').map(Number);
+  const type = section < 0 ? 'site' : normalizePage(raw)?.sections[section]?.type;
+  if (!type) return null;
+  const part = { section, type, ...(item !== undefined && { item }), ...(piece && { piece }) };
+  return { ...part, label: clean(partLabel(raw, part), 80) };
+}
+
+// Finds the selected part again. A later change can move a section, so its type must still match.
+export function findPart(raw, edit) {
+  const page = normalizePage(raw);
+  if (!page || !edit) return null;
+  if (edit.type === 'site') return { page, index: -1, block: { type: 'site', ...page } };
+  const index = page.sections[edit.section]?.type === edit.type ? edit.section : page.sections.findIndex(section => section.type === edit.type);
+  return index < 0 ? null : { page, index, block: page.sections[index], item: page.sections[index].items?.[edit.item] };
+}
+
+export function partLabel(raw, edit) {
+  const part = findPart(raw, edit);
+  if (!part) return '';
+  const { block, item } = part;
+  const name = part.index < 0 ? 'Top of the site' : block.nav || kinds[block.type].nav;
+  const short = value => String(value).length > 44 ? String(value).slice(0, 43).trimEnd() + '…' : String(value);
+  return [name, item && short(item[0]), edit.piece].filter(Boolean).join(' › ');
+}
+
+export function partOutline(raw, edit) {
+  const part = findPart(raw, edit);
+  return part ? outlineBlocks([part.block]) : '';
+}
+
+// Puts the model's reply for one part into the saved page. Everything outside that part stays as it was.
+export function applyEdit(raw, edit, text) {
+  const part = findPart(raw, edit);
+  if (!part || typeof text !== 'string') return null;
+  const { page, index, block, item } = part;
+  const blocks = parseBlocks(text);
+  // A field the reply leaves out is kept. "none" removes it.
+  const merge = (before, after, fields) => {
+    const result = { ...before };
+    for (const field of fields) if (typeof after[field] === 'string') {
+      if (/^none\.?$/i.test(after[field])) delete result[field];
+      else result[field] = after[field];
+    }
+    if (['about', 'site'].includes(after.type) && after.points?.length) result.points = /^none\.?$/i.test(after.points[0]) ? [] : after.points;
+    return result;
+  };
+  const site = index < 0 && blocks.find(entry => entry.type === 'site');
+  const next = !site ? page : merge(page, site, ['title', 'tagline', 'headline', 'text', 'button', 'button2', 'icon', 'photo', 'style', 'color', 'layout']);
+  // An unknown style or color keeps the current one.
+  for (const [field, options] of [['style', pageStyles], ['color', Object.keys(palettes)], ['layout', pageLayouts]]) next[field] = choice(next[field], options, page[field]);
+  const sections = [...page.sections];
+  const added = blocks.filter(entry => Object.hasOwn(kinds, entry.type) && entry.type !== block.type && !page.sections.some(section => section.type === entry.type));
+  let removed = 0;
+  if (index >= 0) {
+    const reply = blocks.find(entry => entry.type === block.type);
+    if (reply) {
+      const changed = merge(block, reply, ['title', 'text', 'nav', 'button', 'icon', 'photo']);
+      const items = reply.items ?? [];
+      // Models sometimes return only the selected item.
+      if (kinds[block.type].item && items.length) changed.items = item && items.length === 1 && block.items.length > 1
+        ? block.items.map(entry => entry === item ? items[0] : entry) : items;
+      sections[index] = changed;
+    } else if (blocks.some(entry => entry.type === 'remove')) {
+      sections.splice(index, 1);
+      removed = 1;
+    }
+  }
+  sections.splice(index + 1 - removed, 0, ...added);
+  const { pictures, ...result } = normalizePage({ ...next, sections }) ?? {};
+  const { pictures: before, ...current } = page;
+  return result.title && JSON.stringify(result) !== JSON.stringify(current) ? result : null;
+}
+
+export function editSummary(raw, edit) {
+  const [name] = partLabel(raw, edit).split(' › ');
+  return 'I updated this part of your website: ' + (name || 'the selected part') + '. The other sections stayed the same.';
 }
 
 export function buildPage(prompt) {
@@ -471,7 +562,9 @@ function fileName(label, fallback, used) {
 
 // Spreads the sections over pages. A short page or an explicit one-page request stays on a single page.
 export function sitePages(raw) {
-  const page = normalizePage(raw) ?? buildPage('');
+  const saved = normalizePage(raw) ?? buildPage('');
+  // Each section remembers its place in the saved page, so the preview can say which part was selected.
+  const page = { ...saved, sections: saved.sections.map((section, index) => ({ ...section, index })) };
   const cta = page.sections.find(section => section.type === 'cta') ?? { type: 'cta', title: page.tagline || page.title, text: page.text };
   const others = page.sections.filter(section => section.type !== 'cta');
   const groups = pageGroups.map(([name, types]) => [name, others.filter(section => types.includes(section.type))]).filter(([, sections]) => sections.length);
@@ -495,7 +588,7 @@ export function sitePages(raw) {
   // The home page shows a taste of the inner pages, so visitors have a reason to open them.
   const about = others.find(section => section.type === 'about');
   const home = [...preview.slice(0, 1), ...(about ? [{ ...about, points: [], more: inner.find(entry => entry.group === 'about') }] : []), ...preview.slice(1)];
-  for (const entry of inner) if (entry.group === 'contact') Object.assign(entry, { title: cta.title, text: cta.text });
+  for (const entry of inner) if (entry.group === 'contact') Object.assign(entry, { title: cta.title, text: cta.text, index: cta.index });
   return [{ name: 'index', label: 'Home', sections: [...home, cta] }, ...inner];
 }
 
@@ -529,6 +622,7 @@ function renderer(raw, embedded, photos) {
   // A preview lives at about:srcdoc. A bare fragment there would load the workspace address and blank the page.
   const at = target => 'href="' + (embedded ? 'about:srcdoc' : '') + '#' + target + '"';
   const to = entry => embedded ? at('page-' + entry.name) : 'href="' + entry.name + '.html"';
+  const mark = (index = -1, item) => embedded ? ' data-edit="' + index + (item === undefined ? '' : '.' + item) + '"' : '';
   const button = (attribute, label, kind = '') => '<a class="button' + kind + '" ' + attribute + '>' + text(label) + '</a>';
 
   function renderPage(entry) {
@@ -572,37 +666,37 @@ function renderer(raw, embedded, photos) {
     const body = {
       features(section) {
         const compact = several && !home ? features++ % 2 === 0 && section.type === 'features' : features++ % 2 === 1;
-        const items = section.items.map(([title, copy, icon], index) => (compact ? '<li>' : '<li class="card">') + badge(icon, title + ' ' + copy, index) +
+        const items = section.items.map(([title, copy, icon], index) => (compact ? '<li' : '<li class="card"') + mark(section.index, index) + '>' + badge(icon, title + ' ' + copy, index) +
           '<div><h3>' + text(title) + '</h3>' + paragraph(copy) + '</div></li>');
         return compact ? '<div class="aside">' + '<div>' + heading(section) + more(section) + '</div><ul class="lines" role="list">' + items.join('') + '</ul></div>' : heading(section) + grid(section, '', items) + more(section);
       },
       about: section => '<div class="about' + (abouts++ % 2 ? '' : ' flip') + '"><div><h2>' + text(section.title) + '</h2>' + paragraph(section.text) + ticks(section.points, 'points') + more(section) +
         '</div><div class="frame">' + picture(section.type, tile(pickIcon(section.icon, section.title + ' ' + (section.text || '')), page.title + section.title), section.photo) + '</div></div>',
-      steps: section => heading(section) + grid(section, 'steps', section.items.map(([title, copy]) => '<li><h3>' + text(title) + '</h3>' + paragraph(copy) + '</li>')),
-      prices: section => heading(section) + '<ul class="menu" role="list">' + section.items.map(([title, copy, price]) => '<li><h3>' + text(title) + '</h3>' +
+      steps: section => heading(section) + grid(section, 'steps', section.items.map(([title, copy], index) => '<li' + mark(section.index, index) + '><h3>' + text(title) + '</h3>' + paragraph(copy) + '</li>')),
+      prices: section => heading(section) + '<ul class="menu" role="list">' + section.items.map(([title, copy, price], index) => '<li' + mark(section.index, index) + '><h3>' + text(title) + '</h3>' +
         (price ? '<span class="price">' + text(price) + '</span>' : '') + paragraph(copy) + '</li>').join('') + '</ul>' + more(section),
-      plans: section => heading(section) + grid(section, '', section.items.map(([title, price, copy, points]) => '<li class="card plan"><h3>' + text(title) + '</h3>' +
+      plans: section => heading(section) + grid(section, '', section.items.map(([title, price, copy, points], index) => '<li class="card plan"' + mark(section.index, index) + '><h3>' + text(title) + '</h3>' +
         (price ? '<p class="amount">' + text(price) + '</p>' : '') + paragraph(copy) + ticks(points, 'points') + link(goal, section.button || page.button || 'Get started') + '</li>')),
-      gallery: section => heading(section) + grid(section, 'gallery', section.items.map(([title, copy, icon, description], index) => '<li><figure><div class="frame">' +
+      gallery: section => heading(section) + grid(section, 'gallery', section.items.map(([title, copy, icon, description], index) => '<li' + mark(section.index, index) + '><figure><div class="frame">' +
         picture('work-' + (index + 1), tile(pickIcon(icon, title + ' ' + copy, index), page.title + title + index), description) + '</div><figcaption>' + text(title) + (copy ? '<span>' + text(copy) + '</span>' : '') + '</figcaption></figure></li>')) + more(section),
-      quotes: section => heading(section) + grid(section, '', section.items.map(([copy, name]) => '<li class="card"><blockquote class="quote"><p>' + text(copy) + '</p>' +
+      quotes: section => heading(section) + grid(section, '', section.items.map(([copy, name], index) => '<li class="card"' + mark(section.index, index) + '><blockquote class="quote"><p>' + text(copy) + '</p>' +
         (name ? '<footer>' + text(name) + '</footer>' : '') + '</blockquote></li>')),
-      stats: section => heading(section) + '<dl class="stats">' + section.items.map(([value, label]) => '<div><dt>' + text(label) + '</dt><dd>' + text(value) + '</dd></div>').join('') + '</dl>',
-      faq: section => '<div class="aside">' + heading(section) + '<div class="faq">' + section.items.map(([question, answer]) => '<details><summary>' + text(question) + '</summary>' + paragraph(answer) + '</details>').join('') + '</div></div>',
+      stats: section => heading(section) + '<dl class="stats">' + section.items.map(([value, label], index) => '<div' + mark(section.index, index) + '><dt>' + text(label) + '</dt><dd>' + text(value) + '</dd></div>').join('') + '</dl>',
+      faq: section => '<div class="aside">' + heading(section) + '<div class="faq">' + section.items.map(([question, answer], index) => '<details' + mark(section.index, index) + '><summary>' + text(question) + '</summary>' + paragraph(answer) + '</details>').join('') + '</div></div>',
       chart(section) {
         const maximum = Math.max(1, ...section.items.map(([, value]) => value));
-        return heading(section) + '<ul class="chart-list" aria-label="Bar chart" role="list">' + section.items.map(([label, value]) => '<li><span>' + text(label) +
+        return heading(section) + '<ul class="chart-list" aria-label="Bar chart" role="list">' + section.items.map(([label, value], index) => '<li' + mark(section.index, index) + '><span>' + text(label) +
           '</span><meter min="0" max="' + maximum + '" value="' + value + '" aria-hidden="true"></meter><span class="chart-value">' + value + '</span></li>').join('') + '</ul>';
       },
-      contact: section => heading(section) + '<dl class="contact">' + section.items.map(([label, value], index) => '<div class="card">' + badge('', label, index) +
+      contact: section => heading(section) + '<dl class="contact">' + section.items.map(([label, value], index) => '<div class="card"' + mark(section.index, index) + '>' + badge('', label, index) +
         '<dt>' + text(label) + '</dt><dd>' + reach(value) + '</dd></div>').join('') + '</dl>',
     };
     body.values = body.features;
     let plainSections = 0;
     const blocks = sections.map(section => {
-      if (section.type === 'cta') return '    <section class="cta-band" id="' + section.id + '">' + ripples() + '<div class="wrap"><h2>' + text(section.title) + '</h2>' + paragraph(section.text) +
+      if (section.type === 'cta') return '    <section class="cta-band" id="' + section.id + '"' + mark(section.index) + '>' + ripples() + '<div class="wrap"><h2>' + text(section.title) + '</h2>' + paragraph(section.text) +
         (section.button ? link(several ? goal : at(top), section.button) : '') + '</div></section>';
-      return '    <section class="section' + (plainSections++ % 2 ? ' tinted' : '') + '" id="' + section.id + '"><div class="wrap">' + body[section.type](section) + '</div></section>';
+      return '    <section class="section' + (plainSections++ % 2 ? ' tinted' : '') + '" id="' + section.id + '"' + mark(section.index) + '><div class="wrap">' + body[section.type](section) + '</div></section>';
     });
     const anchors = several ? pages.map(other => '<a ' + to(other) + (other === entry ? ' aria-current="page"' : '') + '>' + text(other.label) + '</a>').join('')
       : sections.filter(section => section.type !== 'cta').slice(0, 5).map(section => '<a ' + at(section.id) + '>' + text(section.nav || kinds[section.type].nav) + '</a>').join('');
@@ -612,19 +706,19 @@ function renderer(raw, embedded, photos) {
     const second = page.button2 ? destination(page.button2, primary === goal ? start : goal) : '';
     const main = home && page.layout !== 'split' ? photo('hero', page.photo) : '';
     const intro = home ? [
-      '    <section class="hero ' + page.layout + '">' + (page.layout === 'split' ? '' : page.layout === 'cover' && main ? '<div class="backdrop">' + main + '</div>' : ripples(page.layout === 'cover' ? lead : '')) + '<div class="wrap"><div>' +
+      '    <section class="hero ' + page.layout + '"' + mark() + '>' + (page.layout === 'split' ? '' : page.layout === 'cover' && main ? '<div class="backdrop">' + main + '</div>' : ripples(page.layout === 'cover' ? lead : '')) + '<div class="wrap"><div>' +
         (page.tagline ? '<p class="eyebrow">' + text(page.tagline) + '</p>' : ''),
       '      <h1>' + text(page.headline) + '</h1>',
       (page.text ? '      <p class="lead">' + text(page.text) + '</p>' : '') + '<div class="actions">' + link(primary, action) +
         (second && second !== primary ? link(second, page.button2, ' plain') : '') + '</div>' + ticks(page.points, 'ticks') + '</div>' +
         (page.layout === 'split' ? '<div class="frame">' + picture('hero', mosaic(lead, page.title), page.photo) + '</div>' : page.layout === 'center' && main ? '<div class="frame">' + main + '</div>' : '') + '</div></section>',
-    ] : ['    <section class="page-top"><div class="wrap"><p class="eyebrow">' + text(page.title) + '</p>',
+    ] : ['    <section class="page-top"' + mark(entry.index ?? entry.sections[0]?.index) + '><div class="wrap"><p class="eyebrow">' + text(page.title) + '</p>',
       '      <h1>' + text(entry.title || entry.label) + '</h1>' + (entry.text ? '<p class="lead">' + text(entry.text) + '</p>' : '') + '</div></section>'];
     return [
-      '  <header class="site-header"><div class="wrap">' + brand + '<nav class="site-nav" aria-label="Main">' + anchors + '</nav>' +
+      '  <header class="site-header"' + mark() + '><div class="wrap">' + brand + '<nav class="site-nav" aria-label="Main">' + anchors + '</nav>' +
         link(goal, primary === goal ? action : second === goal ? page.button2 : (closing?.button || contact?.label || 'Contact'), ' small') + (anchors ? '<details class="menu-toggle"><summary>Menu</summary><nav aria-label="Mobile">' + anchors + '</nav></details>' : '') + '</div></header>',
       '  <main>', ...intro, ...blocks, '  </main>',
-      '  <footer class="site-footer"><div class="wrap">' + brand + (several ? '<nav aria-label="Footer">' + anchors + '</nav>' : '') + (page.tagline ? '<span>' + text(page.tagline) + '</span>' : '') + '</div></footer>',
+      '  <footer class="site-footer"' + mark() + '><div class="wrap">' + brand + (several ? '<nav aria-label="Footer">' + anchors + '</nav>' : '') + (page.tagline ? '<span>' + text(page.tagline) + '</span>' : '') + '</div></footer>',
     ].join('\n');
   }
   return { page, pages, several, lead, images, renderPage };
@@ -704,7 +798,20 @@ export function siteFiles(raw, photos = {}) {
   ];
 }
 
+// What a prompt for a common addition asks for: the topic, the details only the owner knows, and how to use them.
+const additions = [
+  ['contact', /contact|phone|address|hours|location/i, ['Phone number', 'WhatsApp', 'Email', 'Address', 'Opening hours'], 'Show these on the Contact page, each with a clear label.'],
+  ['prices', /price|pricing|menu|rates/i, ['Item 1 (name, short description, price)', 'Item 2 (name, short description, price)', 'Item 3 (name, short description, price)', 'More items'], 'Show them as a clear price list with the exact prices.'],
+  ['packages', /package|plans?\b|membership/i, ['Package 1 (name, price, what is included)', 'Package 2 (name, price, what is included)', 'Package 3 (name, price, what is included)'], 'Show the packages side by side so visitors can compare them.'],
+  ['reviews', /review|testimonial/i, ['Review 1 (their words and name)', 'Review 2 (their words and name)', 'Review 3 (their words and name)'], 'Use the exact words and names.'],
+  ['team', /team|staff|\bbios?\b|meet the/i, ['Person 1 (name, role, short bio)', 'Person 2 (name, role, short bio)', 'Person 3 (name, role, short bio)', 'What the team is known for'], 'Give each person a card with their name, role and bio.'],
+  ['gallery', /gallery|photo|portfolio|projects/i, ['Item 1 (name, detail, what the photo shows)', 'Item 2 (name, detail, what the photo shows)', 'Item 3 (name, detail, what the photo shows)'], 'Show them in a gallery with a photo and caption for each.'],
+  ['questions', /faq|questions/i, ['Question 1 and answer', 'Question 2 and answer', 'Question 3 and answer'], 'Show them as short questions and answers.'],
+  ['look', /\b(?:look|colou?rs?|style|design)\b/i, ['Main color', 'Style (modern, elegant, bold, warm or minimal)', 'What to keep', 'What to avoid'], 'Keep all the text the same.'],
+];
+
 // What to add next: details only the owner knows, ideas from the model, then common gaps.
+// Each entry is a label, a question, and a prompt with blanks for the owner to fill in.
 export function buildSuggestions(raw) {
   const has = (...types) => raw.sections.some(section => types.includes(section.type));
   const common = [
@@ -715,13 +822,41 @@ export function buildSuggestions(raw) {
   ].filter(([wanted]) => wanted).map(([, ...entry]) => entry);
   const all = [...(has('contact') ? [] : [['Add contact details', 'What are your phone number, email, address and opening hours?']]), ...raw.next ?? [], ...common];
   const topics = new Set();
-  return all.filter(([label]) => {
-    const topic = /contact|phone|address|hours/i.test(label) ? 'contact' : /price|pricing/i.test(label) ? 'prices'
-      : /review|testimonial/i.test(label) ? 'reviews' : /gallery|photo|portfolio/i.test(label) ? 'gallery' : label.toLowerCase();
-    if (topics.has(topic)) return false;
+  return all.flatMap(([label, question, details]) => {
+    const known = additions.find(([, pattern]) => pattern.test(label));
+    const topic = known?.[0] ?? label.toLowerCase();
+    if (topics.has(topic)) return [];
     topics.add(topic);
-    return true;
+    const asked = details ? details.split(/\s*;\s*/).map(detail => clean(detail, 70).replace(/[:.]+$/, '')).filter(Boolean).slice(0, 6) : [];
+    const fields = asked.length > 1 ? asked : known?.[2] ?? [question.replace(/:/g, ''), 'Anything else to include'];
+    const how = known?.[3] ?? 'Add it where visitors will look for it and match the design of the site.';
+    return [[label, question, [label + (/^add\b/i.test(label) ? ' to my website' : '') + '.', '', ...fields.map(field => field + ': '), '', how + ' Use only the details above. Keep the rest of the website the same.'].join('\n')]];
   }).slice(0, 4);
+}
+
+// A line such as "Phone number: " that still waits for the owner's details. An answer can also start on the line below it.
+const fieldLine = /^[^:]{2,200}:/;
+function isBlank(lines, index) {
+  return /^[^:]{2,200}: *$/.test(lines[index]) && (!lines[index + 1]?.trim() || fieldLine.test(lines[index + 1]));
+}
+
+export function nextBlank(text, from = 0) {
+  const lines = text.split('\n');
+  let end = 0;
+  for (const [index, line] of lines.entries()) {
+    end += line.length;
+    if (end > from && isBlank(lines, index)) return end;
+    end += 1;
+  }
+  return -1;
+}
+
+// Drops the blanks the owner skipped. Returns null when no detail was filled in.
+export function filledPrompt(text) {
+  const lines = text.split('\n');
+  const kept = lines.filter((line, index) => !isBlank(lines, index));
+  if (kept.length < lines.length && !kept.some(line => fieldLine.test(line))) return null;
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function buildSummary(raw) {

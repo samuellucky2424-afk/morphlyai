@@ -3,6 +3,7 @@ const promptLimit = 6000;
 const guidanceByMode = {
   chat: 'Answer the request directly. Match any audience, tone, and format specified above. Use a concrete example if it helps.',
   reason: 'Identify the goal and constraints. Compare the relevant options and their trade-offs, then give a clear conclusion and note any important uncertainty.',
+  code: 'State the expected result. Write the code, run it, test it with a realistic example, and report what was checked.',
   research: 'Prioritize recent, authoritative sources. Link the sources behind major claims, include relevant dates, and distinguish confirmed facts from uncertainty.',
 };
 

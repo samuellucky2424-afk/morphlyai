@@ -19,6 +19,14 @@ Submit one job with a bounded execution window. Poll the job status or stream un
 
 Check that each profile emits `research_stage: completed` with the pinned model revision. Record `research_planner` as `native` or `structured`, look up every numbered answer reference in `research_sources`, and check that the Tor citation is the reviewed public onion. Deep Research should cite at least two sources. Record `load_ms` and each profile's `mode_elapsed_ms` separately, then confirm the staging worker scales back to zero. Leave the production endpoint and routing alone during the smoke test.
 
+## Code mode
+
+Code sends tool calls to the workspace, which runs them in a Vercel Sandbox. The worker never runs a command itself. Set `MORPHLY_TOOL_ORIGIN` to the workspace's exact HTTPS origin, such as `https://ai.morphly.fun`. Code jobs are refused while it is unset.
+
+`MORPHLY_CONTEXT_TOKENS` sets the llama.cpp context for every mode. It defaults to 8,192, and the loop shortens older output to fit. A larger context helps Code with longer files. Try 32,768 on a staging endpoint and check the `gpu_memory_used_mib` log value on each GPU type in the pool before using it in production.
+
+Run `python -m unittest discover -s runpod/tests` from the repository root for the loop's automated checks.
+
 ## Preview setup
 
 1. Build the root Dockerfile from the `qwen38-27b` branch. Use one GPU, with 24 GB VRAM as the initial test target, 0 active workers and 1 maximum worker. Start with the existing 15-minute idle window and measure cold and warm response times before changing the production routing. For an isolated smoke test, a shorter idle window lowers the cost of waiting for the worker to shut down.

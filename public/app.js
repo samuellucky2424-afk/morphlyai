@@ -13,6 +13,7 @@ const icons = {
   chat: '<path d="M20 15a2 2 0 0 1-2 2H9l-5 4V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/>',
   reason: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3ZM5 15l.8 2.2L8 18l-2.2.8L5 21l-.8-2.2L2 18l2.2-.8L5 15ZM19 2v5m-2.5-2.5h5"/>',
   build: '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M2.5 9h19M6 6.6h.01m3 0h.01"/>',
+  code: '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m6.5 9.5 3 2.5-3 2.5M12 15h5"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-5 5 5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 4.7 5 13.3 0 18-5-4.7-5-13.3 0-18Z"/>',
   templates: '<rect x="3" y="3" width="18" height="6" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="15" y="13" width="6" height="8" rx="1.5"/>',
@@ -185,6 +186,10 @@ function chooseFromNavigation(id) {
   }
 }
 
+function modeAvailable(id) {
+  return !modes[id]?.limited || Boolean(modelState?.code);
+}
+
 function renderNavigation() {
   const nav = el('navigation');
   const pills = el('pills');
@@ -193,6 +198,7 @@ function renderNavigation() {
   const rows = [element('div', 'pill-row'), element('div', 'pill-row')];
   pills.append(...rows);
   for (const [id, item] of Object.entries(modes)) {
+    if (!modeAvailable(id)) continue;
     const link = button(item.label, item.icon, 'nav-item', () => chooseFromNavigation(id));
     if (id === mode) link.setAttribute('aria-current', 'page');
     nav.append(link);
@@ -251,6 +257,31 @@ function localArtwork(artwork) {
   return canvas;
 }
 
+function renderSteps(steps) {
+  const labels = { write_file: 'Wrote file', web_search: 'Searched the web' };
+  const list = element('ol', 'code-steps');
+  list.setAttribute('aria-label', 'Commands and output');
+  for (const step of steps) {
+    const row = element('li', 'code-step');
+    const heading = element('div', 'code-step-heading');
+    const command = element('code', '', step.input);
+    if (step.tool === 'run_command') command.prepend(element('span', 'code-prompt', '$ '));
+    else heading.append(element('span', 'code-step-label', labels[step.tool]));
+    heading.append(command);
+    const status = step.running ? 'Running…' : Number.isInteger(step.exitCode)
+      ? step.exitCode === 0 ? 'Done' : 'Exit code ' + step.exitCode : step.failed ? 'Failed' : 'Done';
+    heading.append(element('span', 'code-status' + (step.failed ? ' failed' : ''), status));
+    row.append(heading);
+    if (step.output) {
+      const output = element('pre', '', step.output);
+      output.tabIndex = 0;
+      row.append(output);
+    }
+    list.append(row);
+  }
+  return list;
+}
+
 function renderMessages(scroll) {
   const list = el('messages');
   const inner = element('div', 'messages-inner');
@@ -275,6 +306,7 @@ function renderMessages(scroll) {
         }));
       }
     } else {
+      if (turn.steps?.length) message.append(renderSteps(turn.steps));
       const text = element('div', 'answer-text');
       text.innerHTML = formatAnswer(turn.text);
       if (turn.researchProfile) linkResearchCitations(text, turn.sources ?? []);
@@ -354,7 +386,8 @@ function renderMessages(scroll) {
   }
   if (busy?.threadId === activeId) {
     const liveRun = liveMode || previewModel && ['chat', 'reason', 'research'].includes(busy.request.mode);
-    const status = researchStages[busy.researchStage] || (liveRun ? 'Waiting for the model…'
+    if (busy.steps?.length) inner.append(renderSteps(busy.steps));
+    const status = researchStages[busy.researchStage] || (busy.steps?.length ? 'Morphly is working…' : '') || (liveRun ? 'Waiting for the model…'
       : busy.jobId ? 'Morphly is working…' : 'Starting demo run…');
     inner.append(busy.partial
       ? element('div', 'streaming-answer', busy.partial)
@@ -453,7 +486,7 @@ function syncComposer() {
   const profileSelect = el('research-profile');
   if (profiles.length && !profiles.includes(researchProfile)) researchProfile = profiles[0];
   profileSelect.value = researchProfile;
-  const featureAvailable = mode !== 'research' || ((!liveMode || modelState?.research) && profiles.includes(researchProfile));
+  const featureAvailable = modeAvailable(mode) && (mode !== 'research' || ((!liveMode || modelState?.research) && profiles.includes(researchProfile)));
   el('research-options').hidden = mode !== 'research';
   profileSelect.disabled = Boolean(busy) || !profiles.length;
   for (const option of profileSelect.options) option.disabled = !profiles.includes(option.value);
@@ -658,6 +691,7 @@ async function runJob(run) {
       : await withRetry(() => api('jobs', run.request));
     run.jobId = response.job.id;
     run.partial = response.job.partial || '';
+    run.steps = response.job.steps;
     run.researchStage = response.job.researchStage || run.researchStage;
     setBusy(run);
     renderMessages(true);
@@ -672,6 +706,10 @@ async function runJob(run) {
       const stages = Object.keys(researchStages);
       if (stages.indexOf(response.job.researchStage) > stages.indexOf(run.researchStage)) {
         run.researchStage = response.job.researchStage;
+        if (activeId === run.threadId) renderMessages(true);
+      }
+      if (response.job.steps && JSON.stringify(response.job.steps) !== JSON.stringify(run.steps)) {
+        run.steps = response.job.steps;
         if (activeId === run.threadId) renderMessages(true);
       }
       if (response.job.status === 'pending' && response.job.partial && response.job.partial !== run.partial) {
@@ -690,7 +728,7 @@ async function runJob(run) {
           : job.output?.error || (job.provider === 'runpod'
             || job.provider === 'experiential' ? 'The model could not finish this request. Your reserved credits were returned.'
             : 'The demo run ended early. Your reserved credits were returned.');
-      thread.turns.push({ role: 'assistant', prompt: run.request.prompt, text,
+      thread.turns.push({ role: 'assistant', prompt: run.request.prompt, text, steps: job.output?.steps,
         researchFailed: job.researchStage === 'failed' || run.researchStage === 'failed' });
       saveThreads();
     }
@@ -715,7 +753,7 @@ async function runJob(run) {
 
 function submitRun(text, file = null) {
   const clean = text?.trim();
-  if (!clean || busy || !walletState || !modes[mode]?.model || liveMode && !modelIsReady()) return;
+  if (!clean || busy || !walletState || !modes[mode]?.model || !modeAvailable(mode) || liveMode && !modelIsReady()) return;
   const profiles = modelState?.researchProfiles ?? localResearchProfiles ?? ['web'];
   if (mode === 'research' && ((liveMode && !modelState.research) || !profiles.includes(researchProfile))) return;
   const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode].reserve;
@@ -865,7 +903,9 @@ function loadWorkspace(session) {
     if (activeId === undefined) activeId = media.matches ? null : 'northwind';
   }
   mode = threads[activeId]?.mode || 'chat';
-  if (requestedMode && !busy) {
+  // Guests keep a limited mode in the link until they log in.
+  if (requestedMode && !modeAvailable(requestedMode) && (account || !liveMode)) requestedMode = null;
+  if (requestedMode && modeAvailable(requestedMode) && !busy) {
     activeId = null;
     mode = requestedMode;
     userChoseView = true;

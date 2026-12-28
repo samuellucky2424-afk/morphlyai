@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { modes, researchModes } from '../public/modes.js';
+import { codeToolPath } from './code-tools.js';
 import { searchBrave } from './inference.js';
 
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -123,6 +124,11 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env, t
         if (!cloud) throw new PreviewError(503, 'Payments are unavailable.');
         return await cloud.webhook(request, route === 'payments/webhook/sandbox');
       }
+      if (route === codeToolPath && url.pathname.startsWith('/api/') && origins.has(url.origin)) {
+        if (!cloud?.tool) throw new PreviewError(404, 'Endpoint unavailable.');
+        if (request.method !== 'POST') throw new PreviewError(405, 'Expected a tool POST.');
+        return await cloud.tool(request);
+      }
       const callback = request.method === 'GET' && url.origin === env.MORPHLY_CUSTOM_ORIGIN &&
         ['auth/google/callback', 'auth/recover/callback'].includes(route) &&
         [null, 'navigate'].includes(request.headers.get('sec-fetch-mode'));
@@ -150,6 +156,7 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env, t
       if (route === 'jobs' && request.method === 'POST') {
         if (env.MORPHLY_LIVE === '1') throw new PreviewError(401, 'Log in to use Morphly.');
         const run = validateRun(await requestJson(request));
+        if (modes[run.mode].limited) throw new PreviewError(403, modes[run.mode].label + ' is unavailable for this account.');
         const output = await demoProvider.run(run, request.signal);
         return send({
           browserWallet: true,

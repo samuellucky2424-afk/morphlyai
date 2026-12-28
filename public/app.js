@@ -1,5 +1,5 @@
 import { modes, researchModes, researchStages, samplePrompt, suggestions, templates } from './modes.js';
-import { artifactHtml, buildPage, siteFiles } from './artifact.js';
+import { artifactHtml, buildPage, buildSuggestions, needsBackend, siteFiles } from './artifact.js';
 import { createZip } from './zip.js';
 import { parseTopUpAmount, quoteTopUp, topUpCreditStops, topUpExample } from './credits.js';
 import { enhancePrompt } from './prompt-enhancer.js';
@@ -327,6 +327,7 @@ function renderMessages(scroll) {
         message.append(button('Edit & resend', 'edit', 'text-button edit-message', () => {
           if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement, reattach: false };
           editDraft.continuing = false;
+          editDraft.idea = false;
           editDraft.reattach = Boolean(turn.attachmentName);
           enhancement = null;
           promptInput.value = turn.prompt || turn.text;
@@ -390,6 +391,10 @@ function renderMessages(scroll) {
         imageLink.append(image);
         message.append(imageLink);
       }
+      if (turn.artifact && thread.mode === 'build' && needsBackend(turn.prompt || '')) {
+        message.append(element('p', 'message-note', 'Login, saved data, bookings and online payments do not work on this site yet. Build makes the pages visitors see.'));
+      }
+      if (turn.artifact && !busy && thread.mode === 'build' && thread.turns.at(-1) === turn) message.append(renderSuggestions(turn.artifact));
       const actions = element('div', 'message-actions');
       actions.append(button('Copy', 'copy', 'text-button', () => copyText((turn.lead ? turn.lead + ' ' : '') + turn.text)));
       if (turn.truncated) {
@@ -397,6 +402,7 @@ function renderMessages(scroll) {
         if (!busy && thread.turns.at(-1) === turn) actions.append(button('Continue', null, 'text-button', () => {
           if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
           editDraft.continuing = true;
+          editDraft.idea = false;
           enhancement = null;
           clearAttachment();
           promptInput.value = 'Continue my last answer from where it stopped. Avoid repeating earlier text.\n\n' +
@@ -488,6 +494,27 @@ function showProjectFile(path) {
   }));
 }
 
+// Fills the composer instead of sending, because each idea needs details from the owner.
+function renderSuggestions(artifact) {
+  const box = element('div', 'next-ideas');
+  box.append(element('p', 'next-title', 'What should we add next?'));
+  for (const [label, question] of buildSuggestions(artifact)) {
+    const row = button(label, null, 'next-idea', () => {
+      if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
+      Object.assign(editDraft, { continuing: false, reattach: false, idea: true });
+      enhancement = null;
+      promptInput.value = label + ': ';
+      showError('');
+      syncComposer();
+      promptInput.focus();
+      promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+    });
+    row.append(element('small', '', question));
+    box.append(row);
+  }
+  return box;
+}
+
 async function loadPhotos(artifact, key) {
   const missing = Object.values(artifact.pictures ?? {}).filter(id => !sitePhotos[id]);
   if (!missing.length) return;
@@ -571,7 +598,7 @@ function syncComposer() {
   el('enhance-prompt').title = enhancement ? 'Restore your original draft' : 'Refine the draft in the composer';
   el('enhance-prompt').disabled = !hasText || Boolean(busy);
   el('edit-status').hidden = !editDraft;
-  el('edit-status-text').textContent = editDraft?.continuing ? 'Send to continue the previous answer.'
+  el('edit-status-text').textContent = editDraft?.idea ? 'Add your details, then send.' : editDraft?.continuing ? 'Send to continue the previous answer.'
     : editDraft?.reattach && !attachment ? 'Send this revision as a new turn. Reattach the file if needed.'
       : 'Send this revision as a new turn.';
   const ownRun = busy?.threadId === activeId;

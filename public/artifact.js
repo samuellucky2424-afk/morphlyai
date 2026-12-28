@@ -305,6 +305,11 @@ function normalizeSection(raw) {
   return section.items.length ? section : null;
 }
 
+// Build makes static pages. These requests need accounts, stored data or a payment service behind the site.
+export function needsBackend(text) {
+  return /\b(?:log-?\s?in|sign-?\s?(?:in|up)|user accounts?|customer accounts?|members? (?:area|portal)|authentication|passwords?|back-?end|database|dashboard|admin|check-?out|shopping cart|(?:online|card) payments?|pay online|paystack|flutterwave|stripe|online (?:booking|ordering|orders?)|book online|order online|live chat)\b/i.test(text);
+}
+
 const pictureName = /^(?:hero|about|work-[1-6])$/;
 const pictureId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -355,6 +360,9 @@ export function normalizePage(raw) {
   }
   if (choice(raw.pages, ['one'], '')) page.pages = 'one';
   page.points = list(raw.points).map(point => clean(point, 60)).filter(Boolean).slice(0, 3);
+  const next = list(raw.next).filter(Array.isArray).map(([label, question]) => [clean(label, 70).replace(/[.?!:]+$/, ''), clean(question, 160)])
+    .filter(([label, question]) => label && question && !needsBackend(label)).slice(0, 3);
+  if (next.length) page.next = next;
   if (raw.pictures && typeof raw.pictures === 'object') {
     const saved = Object.entries(raw.pictures).filter(([name, id]) => pictureName.test(name) && pictureId.test(id));
     if (saved.length) page.pictures = Object.fromEntries(saved);
@@ -396,7 +404,7 @@ function parseOutline(text) {
 export function parsePage(text) {
   if (typeof text !== 'string') return null;
   const outline = parseOutline(text);
-  if (outline) return normalizePage(outline);
+  if (outline) return normalizePage({ ...outline, next: outline.sections.find(section => section.type === 'next')?.items });
   try { return normalizePage(JSON.parse(text.replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ''))); } catch { return null; }
 }
 
@@ -404,7 +412,7 @@ export function pageOutline(raw) {
   const page = normalizePage(raw);
   if (!page) return '';
   const cell = value => String(value).replace(/\|/g, '/');
-  return [{ type: 'site', ...page }, ...page.sections].map(({ type, items = [], points = [], sections, pictures, ...fields }) => [
+  return [{ type: 'site', ...page }, ...page.sections].map(({ type, items = [], points = [], sections, pictures, next, ...fields }) => [
     '# ' + type, ...Object.entries(fields).map(([key, value]) => key + ': ' + value),
     ...(points.length ? ['points: ' + points.map(cell).join(' | ')] : []),
     ...items.map(item => '- ' + item.map(value => cell(Array.isArray(value) ? value.join('; ') : value)).join(' | ')),
@@ -696,11 +704,30 @@ export function siteFiles(raw, photos = {}) {
   ];
 }
 
+// What to add next: details only the owner knows, ideas from the model, then common gaps.
+export function buildSuggestions(raw) {
+  const has = (...types) => raw.sections.some(section => types.includes(section.type));
+  const common = [
+    [!has('prices', 'plans'), 'Add prices', 'What do you sell, and what does each item cost?'],
+    [!has('quotes'), 'Add customer reviews', 'Paste two or three real reviews and the names to show.'],
+    [!has('gallery'), 'Add a gallery', 'Which projects, products or places should it show?'],
+    [true, 'Change the look', 'Which colors or style would you like instead?'],
+  ].filter(([wanted]) => wanted).map(([, ...entry]) => entry);
+  const all = [...(has('contact') ? [] : [['Add contact details', 'What are your phone number, email, address and opening hours?']]), ...raw.next ?? [], ...common];
+  const topics = new Set();
+  return all.filter(([label]) => {
+    const topic = /contact|phone|address|hours/i.test(label) ? 'contact' : /price|pricing/i.test(label) ? 'prices'
+      : /review|testimonial/i.test(label) ? 'reviews' : /gallery|photo|portfolio/i.test(label) ? 'gallery' : label.toLowerCase();
+    if (topics.has(topic)) return false;
+    topics.add(topic);
+    return true;
+  }).slice(0, 4);
+}
+
 export function buildSummary(raw) {
   const pages = sitePages(raw);
   const names = pages.map(entry => entry.label);
   const made = names.length > 1 ? 'I built ' + raw.title + ' with ' + names.length + ' pages: ' + names.slice(0, -1).join(', ') + ' and ' + names.at(-1) + '.' : 'I built ' + raw.title + ' as a one-page site.';
-  const missing = raw.sections.some(section => section.type === 'contact') ? '' : ' Send me your phone number, email or address to add contact details.';
-  return made + ' Open Code to see the project files or download them.' + missing + '\n\nCheck the text before you publish, because I may have assumed some details.' +
+  return made + ' Open Code to see the project files or download them.\n\nCheck the text before you publish, because I may have assumed some details.' +
     (raw.pictures ? ' The photos are AI-made examples, so replace any that should show your real work, place or team.' : '');
 }

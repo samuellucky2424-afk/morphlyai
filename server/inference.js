@@ -136,7 +136,7 @@ export function buildMessages({ mode, prompt, memory = [], history = [], sources
       '# gallery\ntitle: ...\n- project | detail | icon name | what this photo shows\n(3 or 6 items, each with all four parts)',
       '# faq\ntitle: ...\n- question | answer\n(3 or 4 items)',
       'Use these only for details the user gave or that are on the current page: # prices with "- item | short description | price", # plans with "- plan | price | who it is for | included; included; included", # stats with "- value | label", # quotes with "- review | name", # chart with "- label | number", # contact with "- label | value".',
-      'End with # cta, with title, text and button lines.',
+      'After those blocks add # cta, with title, text and button lines. End with # next, which is advice for the owner and is not shown on the site:\n# next\n- request in 3-6 words that adds something useful | question asking for the details you need\n(3 items. Suggest what customers of this exact business look for and the site still lacks, such as prices, packages, opening hours, a team page or a new section. Start each request with a verb. Never suggest logins, online payments, online booking or anything else that needs a server.)',
       'Icon names: ' + iconNames.join(', ') + '.',
       'Choose the style, color and layout that suit the business, and follow any look the user asks for. midnight is a dark page. cover is a dark, dramatic opening.',
       'Morphly makes a realistic photo from each photo description. Write 8-18 words that name the subject, the setting and the light, and make them fit this business and its place. Describe different scenes. Never put text, signs, logos, screens or a named person in a photo. Leave out all photo descriptions if the user wants no photos. When you revise a page, copy the photo descriptions exactly unless the user wants different photos.',
@@ -150,7 +150,7 @@ export function buildMessages({ mode, prompt, memory = [], history = [], sources
     mode !== 'build' ? 'For longer replies, use short Markdown headings, lists and fenced code blocks when they improve readability. Start with the answer and follow the format the user requests.' : '',
   ].filter(Boolean).join(' ');
   const context = [];
-  let remaining = 10500 - system.length - prompt.length - 16;
+  let remaining = (mode === 'build' ? 13000 : 10500) - system.length - prompt.length - 16;
   function addContext(label, value) {
     const text = label + JSON.stringify(value);
     if (text.length + 2 <= remaining) {

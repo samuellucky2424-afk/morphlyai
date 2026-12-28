@@ -9,12 +9,6 @@ const snapshotLifetimeMs = 7 * 86_400_000;
 const modelOutputLimit = 8000;
 const savedOutputLimit = 1500;
 const savedInputLimit = 1000;
-// The sandbox reaches the public internet but never private or link-local
-// ranges, so a command cannot probe internal hosts or the cloud metadata service.
-const privateSubnets = [
-  '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
-  '100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10',
-];
 const hostPattern = /^(?:\*\.)?(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 // Output goes to a file, so a background process that keeps it open cannot stall the request.
@@ -59,13 +53,13 @@ export function allowedHosts(value) {
   return hosts;
 }
 
-// Unset or "all" opens the whole internet; "none" blocks it; a comma-separated
-// list limits egress to those hosts. Private networks are blocked in every case.
+// Unset or "all" gives unrestricted access (Vercel's default); "none" blocks the
+// internet; a comma-separated list limits egress to those hosts.
 export function networkPolicy(value) {
   const setting = value?.trim().toLowerCase();
-  if (!setting || setting === 'all') return { allow: ['*'], subnets: { deny: privateSubnets } };
+  if (!setting || setting === 'all') return 'allow-all';
   if (setting === 'none') return 'deny-all';
-  return { allow: allowedHosts(value), subnets: { deny: privateSubnets } };
+  return { allow: allowedHosts(value) };
 }
 
 // Conversation IDs come from the browser. Including the owner keeps two accounts out of one sandbox.

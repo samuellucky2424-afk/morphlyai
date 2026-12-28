@@ -414,7 +414,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const base = {
       available, cost: activationCost, idleMinutes,
       research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
-      code: hasCodeAccess(owner), vision: available,
+      code: hasCodeAccess(owner), vision: false,
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {

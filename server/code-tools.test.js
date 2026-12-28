@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { allowedHosts, commandWrapper, createCodeTools, finishedStep, parseToolCall, sandboxName, settledSteps } from './code-tools.js';
+import { allowedHosts, commandWrapper, createCodeTools, finishedStep, networkPolicy, parseToolCall, sandboxName, settledSteps } from './code-tools.js';
 import { buildMessages, codeCompleted, createInference } from './inference.js';
 import { createPreviewCloud } from './preview-cloud.js';
 import { createPreviewHandler } from './preview-http.js';
@@ -42,7 +42,8 @@ test('sandboxes are separate per account, use an allowlist, and receive no envir
   assert.equal(calls.created.length, 2);
   assert.notEqual(calls.created[0].name, calls.created[1].name);
   assert.equal(calls.created[0].name, sandboxName('a', thread));
-  assert.ok(calls.created[0].networkPolicy.allow.includes('registry.npmjs.org'));
+  assert.ok(calls.created[0].networkPolicy.allow.includes('*'));
+  assert.ok(calls.created[0].networkPolicy.subnets.deny.includes('10.0.0.0/8'));
   assert.equal(calls.created[0].env, undefined);
   assert.equal(calls.updated.length, 1, 'a reused sandbox gets the current network policy');
   assert.equal(calls.commands[0].args.at(-1), 'node --version');
@@ -66,10 +67,16 @@ test('file writes create the parent folder and report a path that cannot be used
   assert.equal(denied.calls.written.length, 0);
 });
 
-test('the egress list accepts exact hosts only', () => {
-  assert.deepEqual(allowedHosts(' API.example.com,api.example.com '), ['api.example.com']);
-  for (const value of ['*', '*.example.com', 'https://example.com', '10.0.0.1', 'localhost']) {
-    assert.throws(() => allowedHosts(value), /exact host names/);
+test('the egress policy opens the internet by default and can be narrowed', () => {
+  assert.deepEqual(networkPolicy('').allow, ['*']);
+  assert.deepEqual(networkPolicy(undefined).allow, ['*']);
+  assert.ok(networkPolicy('').subnets.deny.includes('169.254.0.0/16'));
+  assert.equal(networkPolicy('none'), 'deny-all');
+  const limited = networkPolicy(' API.example.com, *.example.com ');
+  assert.deepEqual(limited.allow, ['api.example.com', '*.example.com']);
+  assert.ok(limited.subnets.deny.includes('10.0.0.0/8'));
+  for (const value of ['*', 'https://example.com', '10.0.0.1', 'localhost']) {
+    assert.throws(() => allowedHosts(value), /host names/);
   }
 });
 

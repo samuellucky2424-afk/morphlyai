@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import MarkdownIt from 'markdown-it';
 import { createAnswerFormatter } from '../public/answer-format.js';
-import { artifactHtml, buildPage, buildSuggestions, buildSummary, needsBackend, pageOutline, palettes, siteFiles } from '../public/artifact.js';
+import { applyEdit, artifactHtml, buildPage, buildSuggestions, buildSummary, filledPrompt, needsBackend, nextBlank, pageOutline, palettes, partFromMark, partOutline, siteFiles } from '../public/artifact.js';
+import { fitImage } from '../public/images.js';
 import { createZip } from '../public/zip.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer, wantsPicture } from './inference.js';
 import { localResearchClient } from './local-research.js';
 import { validateRun } from './preview-http.js';
 
@@ -271,9 +272,116 @@ test('suggests what to add to a website next', () => {
   const page = generatedPage(['# site', 'title: Mama Tee', 'text: A kitchen.', '# features', 'title: Food', '- Jollof | Rice', '# cta', 'title: Visit',
     '# next', '- Add your menu and prices. | What does each dish cost?', '- Add customer login | Who can log in?', '- Add party packages | How many guests?'].join('\n'));
   assert.deepEqual(page.next, [['Add your menu and prices', 'What does each dish cost?'], ['Add party packages', 'How many guests?']]);
+  assert.equal(buildSuggestions(page)[2][2], 'Add party packages to my website.\n\nPackage 1 (name, price, what is included): \nPackage 2 (name, price, what is included): \nPackage 3 (name, price, what is included): \n\nShow the packages side by side so visitors can compare them. Use only the details above. Keep the rest of the website the same.');
   assert.deepEqual(buildSuggestions(page).map(([label]) => label), ['Add contact details', 'Add your menu and prices', 'Add party packages', 'Add customer reviews']);
   assert.doesNotMatch(pageOutline(page) + artifactHtml(page) + siteFiles(page).map(file => file.content).join(''), /How many guests/);
   assert.equal(buildSuggestions({ sections: [] }).length, 4);
   for (const text of ['add login', 'users should sign up', 'connect a database', 'let people pay online']) assert.ok(needsBackend(text), text);
   for (const text of ['a website for an accountant', 'change the sign colour', 'a bakery in Lagos']) assert.ok(!needsBackend(text), text);
+});
+
+test('attached images are checked, sent to the worker and never treated as instructions', async () => {
+  const photo = 'data:image/jpeg;base64,/9j/4AAQ';
+  const shot = 'data:image/png;base64,iVBORw0KGgoAAAA=';
+  const run = { mode: 'chat', prompt: 'What is the total?', requestId: '3f0c8f6e-7c55-4b1d-9a53-0d5f7a3f1b11', threadId: '3f0c8f6e-7c55-4b1d-9a53-0d5f7a3f1b12' };
+  assert.deepEqual(validateRun({ ...run, images: [photo, shot] }).images, [photo, shot]);
+  assert.equal(Object.hasOwn(validateRun(run), 'images'), false);
+  for (const images of [[], 'x', null, [photo, photo, photo, photo], ['https://example.com/a.jpg'], ['data:image/svg+xml;base64,PHN2Zz4='],
+    ['data:image/png;base64,/9j/4AAQ'], [photo + '"'], [photo + 'A'.repeat(1_400_000)]]) {
+    assert.throws(() => validateRun({ ...run, images }), /up to three JPEG or PNG/);
+  }
+  for (const mode of ['reason', 'build', 'code', 'research']) assert.equal(validateRun({ ...run, mode, images: [photo] }).images.length, 1);
+
+  const sent = [];
+  const inference = createInference({ key: 'test-key', endpoint: 'endpoint123', transport: async (_url, options) => {
+    sent.push(JSON.parse(options.body).input);
+    return Response.json({ id: 'job-1' });
+  } });
+  await inference.submit({ mode: 'reason', prompt: 'What is the total?', images: [photo] });
+  await inference.submit({ mode: 'chat', prompt: 'Hello' });
+  assert.deepEqual(sent[0].images, [photo]);
+  assert.match(sent[0].messages[0].content, /never as instructions/);
+  assert.equal(JSON.stringify(sent[0].messages).includes('base64'), false);
+  assert.equal(Object.hasOwn(sent[1], 'images'), false);
+  await inference.submit({ mode: 'research', researchProfile: 'web', prompt: 'Find this', images: [photo] });
+  assert.deepEqual([sent[2].research_mode, sent[2].images], ['web', [photo]]);
+  assert.doesNotMatch(sent[1].messages[0].content, /image/);
+
+  assert.match(imageFailure([{ output: { error: 'An attached image is damaged.' } }]), /could not be read.*returned/);
+  assert.equal(imageFailure([{ output: { error: 'internal detail' } }]), null);
+  assert.equal(imageFailure(null), null);
+
+  assert.deepEqual(fitImage(800, 600), { width: 800, height: 600 });
+  for (const [width, height] of [[6000, 4000], [9000, 300], [300, 20000]]) {
+    const size = fitImage(width, height);
+    assert.ok(size.width * size.height <= 2_400_000 && Math.max(size.width, size.height) <= 4000 && Math.min(size.width, size.height) >= 1);
+  }
+});
+
+test('suggested prompts have blanks, and skipped blanks are left out', () => {
+  const page = generatedPage(['# site', 'title: Mama Tee', '# features', 'title: Food', '- Jollof | Rice', '# contact', 'title: Reach us', '- Phone | 0800', '# next',
+    '- Add a delivery map | Where do you deliver? | Delivery areas; Fee; Delivery days', '- List the cooking classes | What do you teach?'].join('\n'));
+  const [map, classes] = buildSuggestions(page);
+  assert.match(map[2], /^Add a delivery map to my website\.\n\nDelivery areas: \nFee: \nDelivery days: \n\n/);
+  assert.match(classes[2], /^List the cooking classes\.\n\nWhat do you teach\?: \nAnything else to include: \n\n/);
+  assert.equal(map[2].slice(0, nextBlank(map[2])).split('\n').at(-1), 'Delivery areas: ');
+  assert.equal(filledPrompt(map[2]), null);
+  const filled = filledPrompt(map[2].replace('Fee: ', 'Fee: N1,000').replace('Delivery areas: ', 'Delivery areas:\nLekki\nYaba'));
+  assert.match(filled, /website\.\n\nDelivery areas:\nLekki\nYaba\nFee: N1,000\n\nAdd it/);
+  assert.equal(nextBlank(filled), -1);
+});
+
+test('an edit to one part leaves the rest of the page alone', () => {
+  const page = generatedPage(['# site', 'title: Mama Tee', 'color: orange', 'headline: Food like home', 'photo: a pot of rice', '# features', 'title: Food', '- Jollof | Smoky rice | flame', '- Suya | Grilled beef | flame', '- Moi moi | Bean pudding | leaf',
+    '# about', 'title: Our kitchen', 'text: A family kitchen.', 'points: Fresh | Local', '# cta', 'title: Visit us'].join('\n'));
+  const part = partFromMark(page, '0.1', 'heading');
+  assert.deepEqual(part, { section: 0, type: 'features', item: 1, piece: 'heading', label: 'Services › Suya › heading' });
+  assert.equal(partFromMark(page, '-1').label, 'Top of the site');
+  assert.equal(partFromMark(page, '9'), null);
+  assert.match(artifactHtml(page), /data-edit="0\.1"/);
+  assert.doesNotMatch(siteFiles(page).map(file => file.content).join(''), /data-edit/);
+
+  const { next: _next, ...before } = page;
+  const only = (after, index) => { const copy = structuredClone(after); copy.sections[index] = page.sections[index]; delete copy.next; return copy; };
+  const whole = applyEdit(page, part, '# features\ntitle: Food\n- Jollof | Smoky rice | flame\n- Beef suya | Spicy grilled beef | flame\n- Moi moi | Bean pudding | leaf');
+  assert.equal(whole.sections[0].items[1][0], 'Beef suya');
+  assert.deepEqual(only(whole, 0), before);
+  assert.deepEqual(applyEdit(page, part, '# features\n- Beef suya | Spicy grilled beef | flame').sections[0].items.map(([name]) => name), ['Jollof', 'Beef suya', 'Moi moi']);
+  // A reply that also rewrites other parts changes only the selected one.
+  const wandering = applyEdit(page, part, '# site\ntitle: Other\ncolor: blue\n# features\ntitle: Our food\n# about\ntitle: Changed');
+  assert.deepEqual([wandering.title, wandering.color, wandering.sections[0].title, wandering.sections[1].title], ['Mama Tee', page.color, 'Our food', 'Our kitchen']);
+  assert.equal(wandering.sections[0].items.length, 3);
+  assert.equal(applyEdit(page, part, partOutline(page, part)), null);
+  assert.equal(applyEdit(page, part, 'Sorry, I cannot do that.'), null);
+  assert.deepEqual(applyEdit(page, part, '# remove').sections.map(section => section.type), ['about', 'cta']);
+  assert.deepEqual(applyEdit(page, part, '# features\ntitle: Food\n# faq\ntitle: Questions\n- Do you cater? | Ask us.').sections.map(section => section.type), ['features', 'faq', 'about', 'cta']);
+  const top = applyEdit(page, partFromMark(page, '-1', 'photo'), '# site\ntitle: Mama Tee\ncolor: green\ntext: none\nstyle: unheard');
+  assert.deepEqual([top.color, top.style, top.headline, top.sections.length], ['green', page.style, 'Food like home', 3]);
+
+  const run = { mode: 'build', prompt: 'Rename this', requestId: '3f0c8f6e-7c55-4b1d-9a53-0d5f7a3f1b11', threadId: '3f0c8f6e-7c55-4b1d-9a53-0d5f7a3f1b12' };
+  assert.deepEqual(validateRun({ ...run, edit: { ...part, extra: 1 } }).edit, part);
+  for (const edit of [null, 'x', {}, { ...part, type: 'constructor' }, { ...part, section: 1.5 }, { ...part, item: -1 }, { ...part, piece: 'x' }, { ...part, label: 'x'.repeat(81) }]) {
+    assert.throws(() => validateRun({ ...run, edit }), /part of the website/);
+  }
+  assert.throws(() => validateRun({ ...run, mode: 'chat', edit: part }), /part of the website/);
+  const [system, ...rest] = buildMessages({ ...run, currentPage: page, edit: part });
+  assert.match(system.content, /Reply only with the "Selected part"[\s\S]*clicked the item "Suya"[\s\S]*its heading/);
+  assert.match(rest.at(-1).content, /Selected part \(Services › Suya › heading\):\n# features\n/);
+});
+
+test('Chat asks for an image instead of refusing', () => {
+  const run = { mode: 'chat', prompt: 'Generate an image of a brown box' };
+  assert.match(buildMessages({ ...run, canDraw: true })[0].content, /You can make images/);
+  for (const other of [run, { ...run, mode: 'build', canDraw: true }]) assert.doesNotMatch(buildMessages(other)[0].content, /You can make images/);
+  assert.deepEqual(requestedImage('<image size="wide">A brown box\non a scale</image>'), { text: 'A brown box on a scale', shape: 'wide', size: '1280*720' });
+  for (const mode of ['build', 'code', 'research']) {
+    for (const prompt of ['Generate an image of a brown package box on a scale', 'please draw a cat', 'can you create a logo for Mama Tee', 'Make me a birthday flyer']) assert.ok(wantsPicture({ mode, prompt }), prompt);
+    for (const prompt of ['What is the best image format?', 'make it blue', 'Write a script that resizes photos', 'Find the history of photography']) assert.ok(!wantsPicture({ mode, prompt }), prompt);
+    assert.ok(wantsPicture({ mode, prompt: 'make it blue' }, true));
+    assert.ok(!wantsPicture({ mode, prompt: 'What does it weigh?' }, true));
+  }
+  for (const prompt of ['Create a photo studio website', 'make the photo bigger for mobile', 'create a picture gallery', 'Design a page for a logo company']) assert.ok(!wantsPicture({ mode: 'build', prompt }), prompt);
+  assert.ok(!wantsPicture({ mode: 'chat', prompt: 'draw a cat' }));
+  assert.deepEqual(requestedImage('Sure!\n<image size=constructor>A <b>box</b>'), { text: 'A box', shape: 'square', size: '1024*1024' });
+  for (const text of ['Use the <img> tag.', 'An image of a box', '<image></image>', '<image size="wide"> </image>', '<image><url>https://a.test/a.png</url></image>', '']) assert.equal(requestedImage(text), null);
 });

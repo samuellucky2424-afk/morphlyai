@@ -1,5 +1,6 @@
+import { maxImages, prepareImage } from './images.js';
 import { modes, researchModes, researchStages, samplePrompt, suggestions, templates } from './modes.js';
-import { artifactHtml, buildPage, buildSuggestions, needsBackend, siteFiles } from './artifact.js';
+import { artifactHtml, buildPage, buildSuggestions, filledPrompt, needsBackend, nextBlank, partFromMark, siteFiles } from './artifact.js';
 import { createZip } from './zip.js';
 import { parseTopUpAmount, quoteTopUp, topUpCreditStops, topUpExample } from './credits.js';
 import { enhancePrompt } from './prompt-enhancer.js';
@@ -85,6 +86,15 @@ let previewTab = 'preview';
 let mobilePreview = false;
 let renderedArtifact = '';
 let attachment = null;
+let images = [];
+// The part of the website that the next message changes, picked in the preview.
+let editPart = null;
+let editing = false;
+let pickedElement = null;
+const sentParts = new Map();
+// Sent images stay in this open page only, keyed by conversation and turn.
+const sentImages = new Map();
+let preparingImages = false;
 let toastTimer;
 let walletState = null;
 let busy = null;
@@ -165,13 +175,18 @@ function selectView(nextMode, id = null, openBuild = false) {
   editDraft = null;
   promptInput.value = '';
   clearAttachment();
+  setImages([]);
+  setEditPart(null);
+  setEditing(false);
   showError('');
   setDrawer(false);
   render(true);
 }
 
 function startFrom(item) {
+  const chosen = images;
   selectView(item.mode);
+  if (canReadImages()) setImages(chosen);
   promptInput.value = item.prompt;
   syncComposer();
   promptInput.focus();
@@ -179,16 +194,16 @@ function startFrom(item) {
 
 function chooseFromNavigation(id) {
   const draft = promptInput.value;
+  const chosen = activeId ? [] : images;
   if (id === 'build') {
     const recent = Object.values(threads).reverse().find(thread => thread.mode === 'build');
     selectView(id, recent?.id || null, !recent);
   } else {
     selectView(id);
   }
-  if (id !== 'templates' && draft) {
-    promptInput.value = draft;
-    syncComposer();
-  }
+  if (canReadImages()) setImages(chosen);
+  if (id !== 'templates' && draft) promptInput.value = draft;
+  syncComposer();
 }
 
 function modeAvailable(id) {
@@ -209,11 +224,11 @@ function renderNavigation() {
     nav.append(link);
     const pill = button(item.short || item.label, item.icon, 'pill', () => {
       const draft = promptInput.value;
+      const chosen = images;
       selectView(id);
-      if (id !== 'templates') {
-        promptInput.value = draft;
-        syncComposer();
-      }
+      if (canReadImages()) setImages(chosen);
+      if (id !== 'templates') promptInput.value = draft;
+      syncComposer();
       el('pills').querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     });
     pill.setAttribute('aria-label', item.label);
@@ -322,13 +337,21 @@ function renderMessages(scroll) {
     const message = element('article', 'message ' + turn.role);
     message.setAttribute('aria-label', turn.role === 'user' ? 'You' : 'Morphly');
     if (turn.role === 'user') {
-      message.append(element('p', 'user-text', turn.text));
+      const shown = sentImages.get(turnKey(thread, turn));
+      if (shown) {
+        const row = element('div', 'sent-images');
+        for (const url of shown) row.append(picture(url, 'Image you sent'));
+        message.append(row);
+      }
+      message.append(element('p', 'user-text', shown && !turn.attachmentName?.startsWith('Editing: ') ? turn.prompt : turn.text));
       if (!busy && thread.mode !== 'image' && (turn.prompt || turn.text)) {
         message.append(button('Edit & resend', 'edit', 'text-button edit-message', () => {
-          if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement, reattach: false };
+          if (!editDraft) editDraft = { text: promptInput.value, attachment, images, enhancement, reattach: false };
           editDraft.continuing = false;
           editDraft.idea = false;
-          editDraft.reattach = Boolean(turn.attachmentName);
+          setImages(shown || []);
+          setEditPart(sentParts.get(turnKey(thread, turn)) || null);
+          editDraft.reattach = /(?:^|, )\d image|\.\w+$/.test(turn.attachmentName || '');
           enhancement = null;
           promptInput.value = turn.prompt || turn.text;
           clearAttachment();
@@ -378,6 +401,12 @@ function renderMessages(scroll) {
       if (turn.researchPartial) message.append(element('p', 'message-note', 'Some searches did not complete.'));
       const drawing = turn.artwork ? localArtwork(turn.artwork) : null;
       if (drawing) message.append(drawing);
+      if (/^[0-9a-f-]{36}$/.test(turn.picture || '')) {
+        const image = picture('/api/pictures/' + turn.picture, turn.drawing?.text || turn.prompt);
+        image.className = 'artwork';
+        image.loading = 'lazy';
+        message.append(image);
+      }
       if (typeof turn.imageUrl === 'string' && turn.imageUrl.startsWith('https://image.runpod.ai/')) {
         const imageLink = element('a');
         const image = element('img', 'artwork');
@@ -400,7 +429,7 @@ function renderMessages(scroll) {
       if (turn.truncated) {
         message.append(element('p', 'message-note', 'This reply reached the response length limit.'));
         if (!busy && thread.turns.at(-1) === turn) actions.append(button('Continue', null, 'text-button', () => {
-          if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
+          if (!editDraft) editDraft = { text: promptInput.value, attachment, images, enhancement };
           editDraft.continuing = true;
           editDraft.idea = false;
           enhancement = null;
@@ -412,7 +441,20 @@ function renderMessages(scroll) {
           promptInput.focus();
         }));
       }
-      if (thread.mode !== 'image') actions.append(button('Regenerate', 'retry', 'text-button', () => submitRun(turn.prompt)));
+      if (thread.mode !== 'image') actions.append(button('Regenerate', 'retry', 'text-button', () => {
+        const question = thread.turns[thread.turns.indexOf(turn) - 1];
+        const earlier = sentImages.get(turnKey(thread, question));
+        const part = sentParts.get(turnKey(thread, question)) || null;
+        if (question?.attachmentName?.startsWith('Editing: ') && !part) showError('Click the part in the preview again to change it.');
+        else if (/(?:^|, )\d image/.test(question?.attachmentName || '') && !earlier) showError('Attach the image again to ask about it.');
+        else submitRun(turn.prompt, null, earlier, part);
+      }));
+      if (turn.picture) actions.append(button('Download image', 'download', 'text-button', () => {
+        const download = element('a');
+        download.href = '/api/pictures/' + turn.picture;
+        download.download = 'morphly-image.jpg';
+        download.click();
+      }));
       if (drawing) actions.append(button('Download PNG', 'download', 'text-button', () => {
         const download = element('a');
         download.download = 'morphly-demo.png';
@@ -498,21 +540,99 @@ function showProjectFile(path) {
 function renderSuggestions(artifact) {
   const box = element('div', 'next-ideas');
   box.append(element('p', 'next-title', 'What should we add next?'));
-  for (const [label, question] of buildSuggestions(artifact)) {
+  for (const [label, question, prompt] of buildSuggestions(artifact)) {
     const row = button(label, null, 'next-idea', () => {
-      if (!editDraft) editDraft = { text: promptInput.value, attachment, enhancement };
+      if (!editDraft) editDraft = { text: promptInput.value, attachment, images, enhancement };
       Object.assign(editDraft, { continuing: false, reattach: false, idea: true });
       enhancement = null;
-      promptInput.value = label + ': ';
+      promptInput.value = prompt;
+      setEditPart(null);
       showError('');
       syncComposer();
-      promptInput.focus();
-      promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+      moveToBlank(0);
     });
     row.append(element('small', '', question));
     box.append(row);
   }
   return box;
+}
+
+function moveToBlank(from) {
+  const position = nextBlank(promptInput.value, from);
+  if (position < 0) return false;
+  promptInput.focus();
+  promptInput.setSelectionRange(position, position);
+  return true;
+}
+
+function canEditParts() {
+  return liveMode && !modelState?.hosted && Boolean(currentArtifact) && previewTab === 'preview';
+}
+
+function setEditPart(part) {
+  editPart = part;
+  el('edit-tag').hidden = !part;
+  el('edit-tag-label').textContent = part ? 'Editing: ' + part.label : '';
+}
+
+function previewDocument() {
+  return el('preview-frame').contentDocument;
+}
+
+// The preview runs no scripts. A clear layer above it takes the clicks and scrolls the page underneath.
+function setEditing(on) {
+  editing = on;
+  pickedElement = null;
+  el('edit-toggle').setAttribute('aria-pressed', String(on));
+  el('edit-toggle-label').textContent = on ? 'Done' : 'Edit';
+  el('edit-layer').hidden = !on;
+  el('edit-box').hidden = true;
+  el('edit-hint').hidden = !on;
+  el('edit-hint').textContent = on ? 'Click the part you want to change. Menu links still open pages.' : '';
+  if (on) syncEditLayer();
+}
+
+function syncEditLayer() {
+  const page = previewDocument()?.scrollingElement;
+  if (!editing || !page) return;
+  el('edit-spacer').style.height = page.scrollHeight + 'px';
+  el('edit-layer').scrollTop = page.scrollTop;
+}
+
+function outlinePart(node) {
+  const box = el('edit-box');
+  const rect = node?.getBoundingClientRect();
+  box.hidden = !rect?.width;
+  if (box.hidden) return;
+  for (const [name, value] of [['left', rect.left], ['top', rect.top], ['width', rect.width], ['height', rect.height]]) box.style[name] = value + 'px';
+}
+
+function partAt(x, y) {
+  const area = el('edit-layer').getBoundingClientRect();
+  const target = previewDocument()?.elementFromPoint(x - area.left, y - area.top);
+  const holder = target?.closest('[data-edit]');
+  if (!holder) return null;
+  const pieces = [['photo', '.frame, .backdrop, img'], ['icon', '.badge'], ['button', 'a.button'], ['heading', 'h1, h2, h3, summary'], ['text', 'p, li, dt, dd, figcaption, blockquote']];
+  for (const [piece, selector] of pieces) {
+    const node = target.closest(selector);
+    if (node && node !== holder && holder.contains(node)) return { target, holder, piece, node };
+  }
+  return { target, holder, node: holder };
+}
+
+function pickPart({ holder, piece, node }) {
+  const part = partFromMark(currentArtifact, holder.dataset.edit, piece);
+  if (!part) return;
+  pickedElement = node;
+  outlinePart(node);
+  setEditPart(part);
+  showError('');
+  if (media.matches) {
+    mobilePreview = false;
+    render();
+  }
+  syncComposer();
+  promptInput.focus();
 }
 
 async function loadPhotos(artifact, key) {
@@ -541,6 +661,8 @@ async function loadPhotos(artifact, key) {
 }
 
 function showArtifact(artifact) {
+  pickedElement = null;
+  el('edit-box').hidden = true;
   el('preview-frame').srcdoc = artifact ? artifactHtml(artifact, sitePhotos) : '';
   projectFiles = artifact ? siteFiles(artifact, sitePhotos) : [];
   showProjectFile('index.html');
@@ -556,13 +678,17 @@ function renderPreview() {
   if (key !== renderedArtifact) {
     renderedArtifact = key;
     loadingPhotos = false;
+    setEditPart(null);
+    setEditing(false);
     showArtifact(currentArtifact);
     if (currentArtifact) void loadPhotos(currentArtifact, key);
   }
   const code = previewTab === 'code';
   el('preview-tab').setAttribute('aria-pressed', String(!code));
   el('code-tab').setAttribute('aria-pressed', String(code));
-  el('preview-frame').hidden = !currentArtifact || code;
+  el('preview-stage').hidden = !currentArtifact || code;
+  el('edit-toggle').hidden = !canEditParts();
+  if (editing && !canEditParts()) setEditing(false);
   el('preview-browser').hidden = !currentArtifact || code;
   el('preview-empty').hidden = !!currentArtifact;
   el('copy-code').hidden = !currentArtifact || !code;
@@ -583,7 +709,6 @@ function render(scroll = false) {
   el('messages').hidden = templateMode;
   el('template-library').hidden = !templateMode;
   el('mode-heading').textContent = mode === 'image' ? 'Saved images' : modes[mode].label;
-  promptInput.placeholder = modes[mode]?.placeholder || 'Ask anything';
   renderNavigation();
   renderMessages(scroll);
   renderPreview();
@@ -593,13 +718,16 @@ function render(scroll = false) {
 function syncComposer() {
   const hasText = !!promptInput.value.trim();
   if (enhancement && enhancement.after !== promptInput.value) enhancement = null;
-  promptInput.rows = Math.min(5, Math.max(2, promptInput.value.split('\n').length));
+  const lines = promptInput.value.split('\n').length;
+  // A suggested prompt shows all its blanks at once.
+  promptInput.rows = editDraft?.idea ? Math.min(13, lines + 3) : Math.min(5, Math.max(2, lines));
   el('enhance-prompt-label').textContent = enhancement ? 'Undo enhancement' : 'Enhance prompt';
   el('enhance-prompt').title = enhancement ? 'Restore your original draft' : 'Refine the draft in the composer';
   el('enhance-prompt').disabled = !hasText || Boolean(busy);
   el('edit-status').hidden = !editDraft;
-  el('edit-status-text').textContent = editDraft?.idea ? 'Add your details, then send.' : editDraft?.continuing ? 'Send to continue the previous answer.'
-    : editDraft?.reattach && !attachment ? 'Send this revision as a new turn. Reattach the file if needed.'
+  promptInput.placeholder = editPart ? 'What should change here?' : modes[mode]?.placeholder || 'Ask anything';
+  el('edit-status-text').textContent = editDraft?.idea ? 'Fill in your details, then send. Blank lines are left out.' : editDraft?.continuing ? 'Send to continue the previous answer.'
+    : editDraft?.reattach && !attachment && !images.length ? 'Send this revision as a new turn. Reattach the file if needed.'
       : 'Send this revision as a new turn.';
   const ownRun = busy?.threadId === activeId;
   const ready = modelIsReady();
@@ -614,10 +742,17 @@ function syncComposer() {
   el('research-mode-note').textContent = researchProfile === 'tor'
     ? 'Searches reviewed public onion sources. Open citations in Tor Browser.' : '';
   el('model-panel').hidden = !liveMode;
-  el('attach').hidden = liveMode;
+  const readsImages = canReadImages();
+  el('attach').hidden = liveMode && !readsImages;
+  el('attachment').accept = liveMode ? 'image/jpeg,image/png,image/webp' : '.txt,.md,.csv,.json,.log,text/plain';
+  el('attach').disabled = Boolean(busy) || preparingImages;
+  el('attach').title = liveMode ? 'Add up to three images' : 'Attach a text file';
+  el('attach-label').textContent = liveMode ? 'Add image' : 'Attach file';
+  if (el('attach-icon').dataset.icon !== (liveMode ? 'image' : 'paperclip')) paintIcon(el('attach-icon'), liveMode ? 'image' : 'paperclip');
+  el('template-images').hidden = !readsImages;
   if (liveMode) syncModelPanel(ready, featureAvailable);
   el('send').hidden = ownRun;
-  el('send').disabled = !hasText || !!busy || !walletState || !featureAvailable || liveMode && !ready;
+  el('send').disabled = !hasText || preparingImages || !!busy || !walletState || !featureAvailable || liveMode && !ready;
   el('cancel-run').hidden = !ownRun || Boolean(modelState?.hosted);
   el('cancel-run').disabled = !busy?.jobId;
   const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode]?.reserve;
@@ -669,8 +804,11 @@ function syncModelPanel(ready, featureAvailable) {
 }
 
 function showError(message) {
-  el('form-error').textContent = message;
-  el('form-error').hidden = !message;
+  // The composer is hidden while templates are open.
+  for (const [id, shown] of [['form-error', mode !== 'templates'], ['template-error', mode === 'templates']]) {
+    el(id).textContent = shown ? message : '';
+    el(id).hidden = !shown || !message;
+  }
 }
 
 function applyWallet(data) {
@@ -860,8 +998,13 @@ async function runJob(run) {
       setBusy(null);
       if (!run.jobId && activeId === run.threadId) {
         const turns = threads[run.threadId]?.turns;
-        if (turns?.at(-1)?.role === 'user') turns.pop();
+        if (turns?.at(-1)?.role === 'user') {
+          sentImages.delete(turnKey(threads[run.threadId], turns.at(-1)));
+          sentParts.delete(turnKey(threads[run.threadId], turns.at(-1)));
+          turns.pop();
+        }
         if (!promptInput.value) promptInput.value = run.request.prompt;
+        if (run.request.edit) setEditPart(run.request.edit);
         saveThreads();
       }
       showError(error.message);
@@ -872,9 +1015,9 @@ async function runJob(run) {
   }
 }
 
-function submitRun(text, file = null) {
+function submitRun(text, file = null, photos = null, part = null) {
   const clean = text?.trim();
-  if (!clean || busy || !walletState || !modes[mode]?.model || !modeAvailable(mode) || liveMode && !modelIsReady()) return;
+  if (!clean || busy || preparingImages || !walletState || !modes[mode]?.model || !modeAvailable(mode) || liveMode && !modelIsReady()) return;
   const profiles = modelState?.researchProfiles ?? localResearchProfiles ?? ['web'];
   if (mode === 'research' && ((liveMode && !modelState.research) || !profiles.includes(researchProfile))) return;
   const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode].reserve;
@@ -891,10 +1034,17 @@ function submitRun(text, file = null) {
   }
   userChoseView = true;
   rememberView();
-  threads[activeId].turns.push({ role: 'user', prompt: clean, attachmentName: file?.name,
-    text: clean + (file ? '\n' + file.name : '') });
+  photos = photos?.length && canReadImages() ? photos : null;
+  part = part && mode === 'build' && currentArtifact ? part : null;
+  const label = [part && 'Editing: ' + part.label, photos && (photos.length === 1 ? '1 image' : photos.length + ' images'), file?.name]
+    .filter(Boolean).join(', ') || undefined;
+  threads[activeId].turns.push({ role: 'user', prompt: clean, attachmentName: label,
+    text: clean + (label ? '\n' + label : '') });
+  if (photos) sentImages.set(turnKey(threads[activeId], threads[activeId].turns.at(-1)), photos);
+  if (part) sentParts.set(turnKey(threads[activeId], threads[activeId].turns.at(-1)), part);
   saveThreads();
-  const run = { threadId: activeId, request: { requestId, mode, prompt: clean, attachment: file, threadId: activeId } };
+  const run = { threadId: activeId, request: { requestId, mode, prompt: clean, attachment: file, threadId: activeId,
+    ...(photos && { images: photos }), ...(part && { edit: part }) } };
   if (mode === 'research') {
     run.request.researchProfile = researchProfile;
     if (localResearchProfiles || modelState?.researchProfiles?.includes('deep')) run.researchStage = 'preparing';
@@ -904,8 +1054,68 @@ function submitRun(text, file = null) {
   editDraft = null;
   promptInput.value = '';
   clearAttachment();
+  // The images stay attached so follow-up questions can use them.
+  setImages(photos || images, Boolean(photos));
+  setEditPart(null);
+  setEditing(false);
   render(true);
   void runJob(run);
+}
+
+function canReadImages() {
+  return liveMode && Boolean(modelState?.vision) && mode !== 'image';
+}
+
+function turnKey(thread, turn) {
+  return thread.id + ':' + thread.turns.indexOf(turn);
+}
+
+function picture(url, alt) {
+  const image = element('img');
+  image.src = url;
+  image.alt = alt;
+  return image;
+}
+
+function setImages(next, kept = false) {
+  images = next;
+  const list = mode === 'templates' ? el('template-chips') : el('image-chips');
+  const chips = images.map((url, index) => {
+    const chip = element('div', 'image-chip');
+    const remove = button('', 'close', 'icon-button', () => {
+      setImages(images.filter((_, position) => position !== index), kept);
+      syncComposer();
+      (mode === 'templates' ? el('template-attach') : promptInput).focus();
+    });
+    remove.setAttribute('aria-label', 'Remove image ' + (index + 1));
+    chip.append(picture(url, 'Attached image ' + (index + 1)), remove);
+    return chip;
+  });
+  if (kept && images.length) chips.push(element('span', '', 'Kept for follow-up questions'));
+  for (const node of [el('image-chips'), el('template-chips')]) {
+    node.replaceChildren(...(node === list ? chips : []));
+    node.hidden = node !== list || !images.length;
+  }
+}
+
+async function addImages(files) {
+  if (busy || preparingImages) return;
+  const thread = activeId;
+  const currentMode = mode;
+  const room = maxImages - images.length;
+  showError(files.length > room ? 'You can attach up to three images.' : '');
+  preparingImages = true;
+  syncComposer();
+  for (const file of files.slice(0, Math.max(0, room))) {
+    try {
+      const url = await prepareImage(file);
+      // The user may have moved to another conversation while the image was prepared.
+      if (thread !== activeId || currentMode !== mode) break;
+      setImages([...images, url]);
+    } catch (error) { showError(error.message); }
+  }
+  preparingImages = false;
+  syncComposer();
 }
 
 function clearAttachment() {
@@ -969,6 +1179,8 @@ function applyProfileName(name) {
 function loadWorkspace(session) {
   authLinks = session.authLinks === true;
   editDraft = null;
+  setImages([]);
+  sentImages.clear();
   account = session.account;
   liveMode = Boolean(session.live);
   modelState = session.model || null;
@@ -1506,6 +1718,61 @@ el('close-preview').addEventListener('click', () => {
   render();
   el('show-preview').focus();
 });
+el('edit-toggle').addEventListener('click', () => {
+  setEditing(!editing);
+  if (editing) el('edit-layer').focus({ preventScroll: true });
+});
+el('preview-frame').addEventListener('load', syncEditLayer);
+el('edit-layer').addEventListener('scroll', () => {
+  el('preview-frame').contentWindow.scrollTo({ top: el('edit-layer').scrollTop, behavior: 'instant' });
+  outlinePart(pickedElement);
+});
+el('edit-layer').addEventListener('pointermove', event => {
+  if (event.pointerType === 'mouse') outlinePart(partAt(event.clientX, event.clientY)?.node);
+});
+el('edit-layer').addEventListener('pointerleave', () => outlinePart(pickedElement));
+el('edit-layer').addEventListener('click', event => {
+  const part = partAt(event.clientX, event.clientY);
+  if (!part) return;
+  const link = part.target.closest('.site-nav a, .menu-toggle a, .menu-toggle summary, .site-footer nav a, a.more, a.brand');
+  if (!link) {
+    pickPart(part);
+    return;
+  }
+  link.click();
+  pickedElement = null;
+  outlinePart(null);
+  requestAnimationFrame(() => requestAnimationFrame(syncEditLayer));
+});
+el('edit-layer').addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    setEditing(false);
+    el('edit-toggle').focus();
+    return;
+  }
+  const parts = [...previewDocument()?.querySelectorAll('[data-edit]') ?? []].filter(node => node.getClientRects().length);
+  const current = parts.indexOf(pickedElement);
+  if (event.key === 'Enter' && current >= 0) pickPart({ holder: pickedElement, node: pickedElement });
+  else if (['ArrowDown', 'ArrowUp'].includes(event.key) && parts.length) {
+    pickedElement = parts[(current + (event.key === 'ArrowDown' ? 1 : current < 0 ? 0 : -1) + parts.length) % parts.length];
+    pickedElement.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    syncEditLayer();
+    outlinePart(pickedElement);
+    el('edit-hint').textContent = partFromMark(currentArtifact, pickedElement.dataset.edit)?.label + '. Press Enter to edit it.';
+  } else return;
+  event.preventDefault();
+});
+window.addEventListener('resize', () => {
+  syncEditLayer();
+  if (editing) outlinePart(pickedElement);
+});
+el('remove-edit-tag').addEventListener('click', () => {
+  setEditPart(null);
+  pickedElement = null;
+  outlinePart(null);
+  syncComposer();
+  promptInput.focus();
+});
 el('preview-tab').addEventListener('click', () => { previewTab = 'preview'; renderPreview(); });
 el('code-tab').addEventListener('click', () => { previewTab = 'code'; renderPreview(); });
 el('copy-code').addEventListener('click', () => {
@@ -1524,11 +1791,17 @@ el('download-site').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(address), 10000);
   notify('Website downloaded');
 });
-el('attach').addEventListener('click', () => el('attachment').click());
+for (const id of ['attach', 'template-attach']) el(id).addEventListener('click', () => el('attachment').click());
 el('remove-attachment').addEventListener('click', clearAttachment);
 el('attachment').addEventListener('change', async () => {
-  const file = el('attachment').files[0];
+  const files = [...el('attachment').files];
+  const [file] = files;
   if (!file) return;
+  if (liveMode) {
+    el('attachment').value = '';
+    await addImages(files);
+    return;
+  }
   if (file.size > 20000 || file.name.length > 120 || !/\.(txt|md|csv|json|log)$/i.test(file.name)) {
     clearAttachment();
     showError('Choose a text, Markdown, CSV, JSON or log file up to 20 KB.');
@@ -1542,6 +1815,12 @@ el('attachment').addEventListener('change', async () => {
     showError('That file could not be read.');
   }
 });
+promptInput.addEventListener('paste', event => {
+  const files = [...event.clipboardData?.files || []].filter(file => file.type.startsWith('image/'));
+  if (!files.length || !canReadImages()) return;
+  event.preventDefault();
+  void addImages(files);
+});
 promptInput.addEventListener('input', syncComposer);
 el('research-profile').addEventListener('change', event => {
   const profile = event.currentTarget.value;
@@ -1550,12 +1829,14 @@ el('research-profile').addEventListener('change', event => {
 });
 el('cancel-edit').addEventListener('click', () => {
   if (!editDraft) return;
-  const { text, attachment: previousFile, enhancement: previousEnhancement } = editDraft;
+  const { text, attachment: previousFile, images: previousImages, enhancement: previousEnhancement } = editDraft;
   editDraft = null;
   enhancement = previousEnhancement;
   promptInput.value = text;
   clearAttachment();
   if (previousFile) showAttachment(previousFile);
+  setImages(previousImages || []);
+  setEditPart(null);
   syncComposer();
   promptInput.focus();
 });
@@ -1581,12 +1862,23 @@ el('enhance-prompt').addEventListener('click', () => {
 promptInput.addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !media.matches) {
     event.preventDefault();
+    // Enter walks through the blanks of a suggested prompt before it sends.
+    if (editDraft?.idea && moveToBlank(promptInput.selectionStart)) return;
     el('composer').requestSubmit();
   }
 });
 el('composer').addEventListener('submit', event => {
   event.preventDefault();
-  submitRun(promptInput.value, attachment);
+  let text = promptInput.value;
+  if (editDraft?.idea) {
+    text = filledPrompt(text);
+    if (text === null) {
+      showError('Fill in at least one detail first.');
+      moveToBlank(0);
+      return;
+    }
+  }
+  submitRun(text, attachment, images, editPart);
 });
 el('cancel-run').addEventListener('click', async () => {
   if (!busy?.jobId) return;

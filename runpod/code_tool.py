@@ -105,8 +105,13 @@ def parsed_arguments(call, names):
     return arguments if isinstance(arguments, dict) else None
 
 
+def text_size(content):
+    # Images are counted separately, in tokens.
+    return sum(len(part.get("text", "")) for part in content) if isinstance(content, list) else len(content or "")
+
+
 def size(messages):
-    return sum(len(message.get("content") or "") + len(json.dumps(message.get("tool_calls") or "")) for message in messages)
+    return sum(text_size(message.get("content")) + len(json.dumps(message.get("tool_calls") or "")) for message in messages)
 
 
 def compact(messages, start, budget):
@@ -135,14 +140,15 @@ def shorten(call):
     return {**call, "function": {**call["function"], "arguments": json.dumps(shorter)}}
 
 
-def run_code(messages, code, complete, final_answer, context, deadline, details, execute=call_workspace, clock=time.monotonic):
+def run_code(messages, code, complete, final_answer, context, deadline, details,
+             execute=call_workspace, clock=time.monotonic, image_tokens=0):
     tools = [TOOLS[name] for name in code["tools"]]
     messages = list(messages)
     start = len(messages)
     steps = unavailable = 0
 
     def reply(choice, limit, seconds):
-        budget = max(4000, (context - limit - RESERVED_TOKENS) * CHARACTERS_PER_TOKEN)
+        budget = max(4000, (context - limit - RESERVED_TOKENS - image_tokens) * CHARACTERS_PER_TOKEN)
         for attempt in (1, 2):
             options = {"tools": tools, "tool_choice": choice, "parallel_tool_calls": False,
                        "max_tokens": limit, "temperature": 0.3}

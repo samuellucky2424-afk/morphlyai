@@ -8,9 +8,9 @@ const submitWaitMs = 20000;
 const pictureBytes = 2_000_000;
 export const pictureTypes = { 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 
-export function pictureInput({ text, size }) {
+export function pictureInput({ text, size, exact = false }) {
   return {
-    prompt: 'Realistic editorial photograph. ' + text.replace(/[.\s]+$/, '') + '. Natural light, sharp focus, true-to-life colors.',
+    prompt: exact ? text : 'Realistic editorial photograph. ' + text.replace(/[.\s]+$/, '') + '. Natural light, sharp focus, true-to-life colors.',
     size, output_format: 'jpeg', enable_safety_checker: true,
   };
 }

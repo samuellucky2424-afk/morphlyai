@@ -9,5 +9,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
 
 WORKDIR /opt/worker
 RUN /app/llama-server --version
-COPY model_manifest.py stage_model.py worker.py research_tool.py code_tool.py ./
+# Keep the model layers above the code, so a code change does not rebuild them.
+COPY model_manifest.py bake_model.py ./
+RUN python3 bake_model.py Huihui-Qwen3.8-27B-abliterated-Q4_K.gguf
+RUN python3 bake_model.py mmproj-model-bf16.gguf
+COPY stage_model.py worker.py research_tool.py code_tool.py vision.py vision_check.py ./
+COPY vision_samples ./vision_samples
 ENTRYPOINT ["/opt/morphly/bin/python", "-u", "/opt/worker/worker.py"]

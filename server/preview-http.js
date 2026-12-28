@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
 import { codeToolPath } from './code-tools.js';
 import { searchBrave } from './inference.js';
@@ -58,6 +59,10 @@ export async function requestJson(request, limit = 61440) {
   }
 }
 
+// Vercel accepts request bodies up to 4.5 MB.
+export const imageRequestLimit = 4_200_000;
+const imageData = /^data:image\/(?:jpeg;base64,\/9j\/|png;base64,iVBORw0KGgo)[A-Za-z0-9+/]+={0,2}$/;
+
 export function validateRun(body) {
   const prompt = typeof body?.prompt === 'string' ? body.prompt.replaceAll('\0', '').trim() : '';
   if (!body || typeof body.mode !== 'string' || !Object.hasOwn(modes, body.mode) || !modes[body.mode].model ||
@@ -77,11 +82,28 @@ export function validateRun(body) {
       typeof attachment.text !== 'string' || Buffer.byteLength(attachment.text) > 20000)) {
     throw new PreviewError(400, 'Attach one text file of up to 20 KB.');
   }
+  const images = body.images;
+  if (images !== undefined) {
+    if (!Array.isArray(images) || images.length < 1 || images.length > 3 ||
+        images.some(image => typeof image !== 'string' || image.length > 1_400_000 || !imageData.test(image))) {
+      throw new PreviewError(400, 'Attach up to three JPEG or PNG images.');
+    }
+  }
+  const edit = body.edit;
+  if (edit !== undefined && (body.mode !== 'build' || !edit || !editTypes.includes(edit.type) ||
+      !Number.isInteger(edit.section) || edit.section < -1 || edit.section > 8 ||
+      (edit.item !== undefined && (!Number.isInteger(edit.item) || edit.item < 0 || edit.item > 9)) ||
+      (edit.piece !== undefined && !editPieces.includes(edit.piece)) ||
+      typeof edit.label !== 'string' || !edit.label || edit.label.length > 80 || /[\x00-\x1f]/.test(edit.label))) {
+    throw new PreviewError(400, 'Choose a part of the website to change.');
+  }
   return {
     requestId: body.requestId, threadId: body.threadId, mode: body.mode, prompt,
     attachment: attachment ? { name: attachment.name, text: attachment.text } : null,
     ...(body.researchProfile !== undefined && { researchProfile: body.researchProfile }),
     ...(body.quality !== undefined ? { quality: body.quality } : {}),
+    ...(images && { images }),
+    ...(edit && { edit: { section: edit.section, type: edit.type, item: edit.item, piece: edit.piece, label: edit.label } }),
   };
 }
 
@@ -156,6 +178,8 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env, t
       if (route === 'jobs' && request.method === 'POST') {
         if (env.MORPHLY_LIVE === '1') throw new PreviewError(401, 'Log in to use Morphly.');
         const run = validateRun(await requestJson(request));
+        if (run.images) throw new PreviewError(400, 'Images need the live model.');
+        if (run.edit) throw new PreviewError(400, 'Editing one part needs the live model.');
         if (modes[run.mode].limited) throw new PreviewError(403, modes[run.mode].label + ' is unavailable for this account.');
         const output = await demoProvider.run(run, request.signal);
         return send({

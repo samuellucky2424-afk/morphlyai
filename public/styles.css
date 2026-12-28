@@ -168,6 +168,10 @@ button { border: 0; background: transparent; }
 .answer-text li > p { margin-bottom: 5px; }
 .answer-text blockquote { margin: 9px 0 14px; padding-inline-start: 13px; border-inline-start: 3px solid var(--line-strong); color: var(--muted); }
 .answer-text pre { max-width: 100%; margin: 9px 0 14px; padding: 13px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); }
+.code-block { margin: 9px 0 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); }
+.code-block-heading { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 4px 6px 4px 13px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.answer-text .code-block pre { margin: 0; border: 0; border-radius: 0; }
+.code-copy { flex: 0 0 auto; }
 .answer-text code { font-family: ui-monospace, monospace; font-size: .88em; }
 .answer-text :not(pre) > code { padding: 2px 4px; border-radius: 4px; background: var(--soft); }
 .answer-text hr { margin-block: 17px; border: 0; border-top: 1px solid var(--line); }
@@ -194,6 +198,7 @@ button { border: 0; background: transparent; }
 .code-step-heading code { flex: 1; min-width: 0; max-height: 9.6em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; line-height: 1.6; }
 .code-prompt { color: var(--muted); user-select: none; }
 .code-step-label, .code-status { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+.code-step-heading .code-copy { margin: -4px -6px -4px 0; }
 .code-status.failed { color: var(--danger); }
 .code-step pre { max-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; border-top: 1px solid var(--line); background: var(--surface); font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pending-message { color: var(--muted); }

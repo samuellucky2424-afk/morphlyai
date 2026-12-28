@@ -14,7 +14,8 @@ import { createSitePictures, planPictures } from './site-pictures.js';
 import { claimSignupBonus, manageRunpodBudget, privateKey, promoEmail, requestNetwork } from './growth.js';
 
 const initialCredits = 8000;
-const idleMinutes = 15;
+// Keep this equal to the RunPod endpoint's idle timeout. At 5 minutes the cheapest message still covers the wait after it.
+const idleMinutes = 5;
 const cookieName = '__Host-morphly-preview';
 const tokenPattern = /^[a-f0-9]{64}$/;
 const terminal = new Set(['complete', 'failed', 'cancelled', 'unknown']);

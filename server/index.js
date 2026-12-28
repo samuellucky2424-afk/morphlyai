@@ -36,6 +36,7 @@ const staticFiles = new Map([
   ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
   ['/modes.js', 'modes.js', 'text/javascript; charset=utf-8'],
   ['/artifact.js', 'artifact.js', 'text/javascript; charset=utf-8'],
+  ['/zip.js', 'zip.js', 'text/javascript; charset=utf-8'],
   ['/credits.js', 'credits.js', 'text/javascript; charset=utf-8'],
   ['/prompt-enhancer.js', 'prompt-enhancer.js', 'text/javascript; charset=utf-8'],
   ['/answer-format.js', 'answer-format.js', 'text/javascript; charset=utf-8'],

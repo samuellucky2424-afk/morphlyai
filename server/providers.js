@@ -34,7 +34,7 @@ export const demoProvider = {
       case 'build':
         reply = {
           lead: 'Demo layout.',
-          text: 'I composed a local page from your description.\n\nChange the brief and send it again to rebuild the preview. Open Code to view or copy the generated HTML.',
+          text: 'I composed a local page from your description.\n\nChange the brief and send it again to rebuild the preview. Open Code to view or download the project files.',
           artifact: buildPage(prompt),
         };
         break;

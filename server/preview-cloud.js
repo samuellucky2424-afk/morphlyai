@@ -9,6 +9,7 @@ import { createPayments, sandboxBachsEnv } from './payments.js';
 import { requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
 import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
 import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
+import { buildSummary } from '../public/artifact.js';
 import { claimSignupBonus, manageRunpodBudget, privateKey, promoEmail, requestNetwork } from './growth.js';
 
 const initialCredits = 8000;
@@ -820,7 +821,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         output = text ? { activated: true } : null;
       } else if (live && row.mode === 'build') {
         const artifact = generatedPage(text);
-        output = artifact ? { text: 'I built ' + artifact.title + '.', artifact } : null;
+        output = artifact ? { text: buildSummary(artifact), artifact } : null;
       } else if (live && row.mode === 'image') {
         const imageUrl = generatedImage(provider.output);
         output = imageUrl ? { text: 'Your image is ready.', imageUrl } : null;

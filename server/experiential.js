@@ -1,3 +1,4 @@
+import { buildSummary } from '../public/artifact.js';
 import { answerLimitReached, finalAnswer, generatedPage } from './inference.js';
 
 const origin = 'https://api.experientiallabs.ai';
@@ -89,7 +90,7 @@ export function createExperiential({ key, transport = fetch }) {
       let output = text ? { text, sources } : null;
       if (mode === 'build' && text) {
         const artifact = generatedPage(text);
-        output = artifact ? { text: 'I built ' + artifact.title + '.', artifact } : null;
+        output = artifact ? { text: buildSummary(artifact), artifact } : null;
       } else if (output && answerLimitReached(result, mode)) {
         output.truncated = true;
       }

@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import MarkdownIt from 'markdown-it';
 import { createAnswerFormatter } from '../public/answer-format.js';
-import { artifactHtml, buildPage } from '../public/artifact.js';
+import { artifactHtml, buildPage, buildSummary, pageOutline, palettes, siteFiles } from '../public/artifact.js';
+import { createZip } from '../public/zip.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
 import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer } from './inference.js';
 import { localResearchClient } from './local-research.js';
@@ -119,24 +122,92 @@ test('Build enhancements keep the user’s revision and carry the current page t
   const enhanced = enhancePrompt(draft, 'build', page.title);
   assert.ok(enhanced.includes(draft));
   assert.ok(enhanced.includes(page.title));
-  assert.match(enhanced, /professional theme/);
+  assert.match(enhanced, /professional look/);
   assert.match(enhancePrompt('check recent changes', 'research'), /authoritative sources/);
   const long = 'x'.repeat(6000);
   assert.equal(enhancePrompt(long, 'build'), long);
   const messages = buildMessages({ mode: 'build', prompt: draft, currentPage: page });
   assert.match(messages[0].content, /preserve unrelated copy/);
-  assert.match(messages.at(-1).content, /Current page data: .*Northbridge Commercial Banking/);
-  const revised = generatedPage(JSON.stringify({ ...page, theme: 'professional',
-    headline: 'Banking built around your business', sectionTitle: 'Business services',
-    chartTitle: 'Clients by industry', bars: [['Manufacturing', 24]],
-  }));
-  const html = artifactHtml(revised, true);
-  assert.ok(html.includes('<body class="professional">'));
-  assert.match(html, /<h1 id="page-title">Banking built around your business<\/h1>/);
-  assert.match(html, /Business services<\/h2>[\s\S]*Clients by industry<\/h2>/);
+  assert.match(messages.at(-1).content, /Current page data:\n# site\ntitle: Northbridge Commercial Banking\n/);
+});
+
+test('Build pages keep finished sections, drop unusable values and stay inside the styled layout', () => {
+  const reply = [
+    '\x60\x60\x60', '# site', 'title: Harbor Dental', 'style: Elegant', 'color: teal', 'layout: cover', 'icon: smile',
+    'headline: Care for "every" family: now', 'text: Calm visits.', 'button: See treatments', 'points: Quiet rooms | Clear plans', '',
+    '## features', '**title:** Treatments', '- **Checkups** | Exams & cleaning | health', '- Braces | Clear options | unknown-icon', '-', '',
+    '# chart', 'title: Visits', '- Monday | 24', '- Tuesday | -1', '- Wednesday |', '',
+    '# script', 'title: Unsupported', '', '# plans', 'title: Plans', '- Pro | $9 | Athletes | Tracking; Support', '',
+    '# faq', 'title: Questions', '- Do you see chil',
+  ].join('\n');
+  const page = generatedPage(reply);
+  assert.deepEqual(page.sections.map(section => section.type), ['features', 'chart', 'plans']);
+  assert.deepEqual(page.sections[0].items[0], ['Checkups', 'Exams & cleaning', 'health']);
+  assert.equal(page.sections[0].items.length, 2);
+  assert.deepEqual(page.sections[2].items, [['Pro', '$9', 'Athletes', ['Tracking', 'Support']]]);
+  assert.deepEqual(page.sections[1].items, [['Monday', 24]]);
+  const html = artifactHtml(page);
+  assert.match(html, /<body class="s-elegant c-teal several" id="top">/);
+  assert.match(html, /<h1>Care for &quot;every&quot; family: now<\/h1>/);
+  assert.match(html, /Exams &amp; cleaning/);
   assert.match(html, /<meter min="0" max="24" value="24" aria-hidden="true">/);
-  assert.equal(html.match(/<style>[\s\S]+?<\/style>/)[0], artifactHtml(page, true).match(/<style>[\s\S]+?<\/style>/)[0]);
-  assert.equal(generatedPage(JSON.stringify({ ...page, theme: '" onclick="bad' })).theme, undefined);
+  assert.doesNotMatch(html, / style=|undefined|null|<script/);
+  // Every in-page link needs a target, including the closing section added when a reply is cut off.
+  for (const [, target] of html.matchAll(/href="about:srcdoc#([^"]+)"/g)) assert.ok(html.includes('id="' + target + '"'), target);
+  assert.doesNotMatch(html, /href="#/);
+  assert.deepEqual(generatedPage(pageOutline(page)), page);
+  const odd = generatedPage('# site\ntitle: x\ncolor: " onclick="bad\nstyle: toString\nlayout: __proto__\n# cta\ntitle: <img src=x>');
+  assert.deepEqual([odd.color, odd.style, odd.layout], ['blue', 'modern', 'split']);
+  assert.doesNotMatch(artifactHtml(odd), /<img|onclick/);
+  for (const invalid of ['', 'Sorry, I cannot do that.', '# site', '# site\ntitle: Only a name', '{"error":"Invalid JSON"}']) assert.equal(generatedPage(invalid), null);
+});
+
+test('pages saved in the earlier format open in the new layout', () => {
+  const saved = { title: 'Northbridge', category: 'Banking', side: 'Lagos', description: 'For business.', theme: 'professional',
+    headline: 'Banking built around you', sectionTitle: 'Business services', chartTitle: 'Clients by industry',
+    rows: [['Payments', 'Pay suppliers.'], ['Loans', 'Grow steadily.']], bars: [['Manufacturing', 24]], note: 'Talk to us.' };
+  const html = artifactHtml(saved);
+  assert.match(html, /Banking built around you<\/h1>/);
+  assert.match(html, /Business services<\/h2>[\s\S]*Clients by industry<\/h2>[\s\S]*Talk to us\.<\/h2>/);
+  assert.match(buildMessages({ mode: 'build', prompt: 'Add prices', currentPage: saved }).at(-1).content, /# features\ntitle: Business services\n/);
+});
+
+test('a build becomes a linked multi-page project that unpacks from one download', () => {
+  const page = generatedPage(['# site', 'title: Harbor Dental', 'color: teal', 'icon: smile', 'headline: Calm dental care', 'text: Gentle visits.', 'button: Our care', 'button2: Book',
+    '# features', 'title: Care', 'nav: Services', '- A | a', '- B | b', '- C | c', '- D | d', '# about', 'title: Our clinic', 'text: Quiet rooms.',
+    '# values', 'title: What matters', '- Honesty | Clear plans', '# steps', 'title: Visits', '- Book', '- Meet', '# gallery', 'title: Rooms', '- One | x', '- Two | y',
+    '# faq', 'title: Questions', '- Children? | Yes', '# cta', 'title: Say hello', 'button: Book'].join('\n'));
+  const files = siteFiles(page);
+  const paths = files.map(file => file.path);
+  assert.deepEqual(paths.filter(path => path.endsWith('.html')), ['index.html', 'services.html', 'work.html', 'about.html', 'contact.html']);
+  for (const path of ['css/styles.css', 'js/main.js', 'images/hero.svg', 'images/icon.svg', 'images/work-1.svg', 'README.md']) assert.ok(paths.includes(path), path);
+  for (const { path, content } of files.filter(file => /html$/.test(file.path))) {
+    for (const [, target] of content.matchAll(/(?:href|src)="([^"]+)"/g)) {
+      assert.ok(target.startsWith('#') ? content.includes('id="' + target.slice(1) + '"') : paths.includes(target), path + ' links to ' + target);
+    }
+    assert.equal(content.match(/<h1>/g).length, 1);
+    assert.doesNotMatch(content, /undefined|null|srcdoc|<style/);
+  }
+  for (const { path, content } of files.filter(file => /svg$/.test(file.path))) assert.doesNotMatch(content, /class=|undefined/, path);
+  assert.match(buildSummary(page), /5 pages: Home, Services, Work, About and Contact\./);
+  assert.deepEqual(siteFiles({ ...page, pages: 'one' }).map(file => file.path).filter(path => path.endsWith('.html')), ['index.html']);
+  const zip = Buffer.from(createZip(files));
+  assert.equal(zip.readUInt32LE(0), 0x04034b50);
+  assert.equal(zip.readUInt16LE(zip.length - 12), files.length);
+});
+
+test('page palettes are readable and the published security policy allows the page styles', async () => {
+  const luminance = color => [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16) / 255)
+    .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  const contrast = (one, two) => { const [low, high] = [luminance(one), luminance(two)].sort((a, b) => a - b); return (high + 0.05) / (low + 0.05); };
+  for (const [name, [page, panel, tint, ink, muted, , accent, onAccent, deep, onDeep, deepMuted, glow]] of Object.entries(palettes)) {
+    const pairs = [...[page, panel, tint].flatMap(back => [[ink, back], [muted, back], [accent, back]]), [onAccent, accent], [onDeep, deep], [deepMuted, deep], [glow, deep]];
+    for (const [text, back] of pairs) assert.ok(contrast(text, back) >= 4.5, name + ' ' + text + ' on ' + back);
+  }
+  const css = artifactHtml(buildPage('')).match(/<style>([\s\S]*?)<\/style>/)[1];
+  const config = await readFile(new URL('../vercel.json', import.meta.url), 'utf8');
+  assert.ok(config.includes("'sha256-" + createHash('sha256').update(css).digest('base64') + "'"));
 });
 
 test('assistant answers format Markdown with links and table alignment compatible with workspace security', () => {

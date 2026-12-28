@@ -1,5 +1,6 @@
 import { modes, researchModes, researchStages, samplePrompt, suggestions, templates } from './modes.js';
-import { artifactHtml, buildPage } from './artifact.js';
+import { artifactHtml, buildPage, siteFiles } from './artifact.js';
+import { createZip } from './zip.js';
 import { parseTopUpAmount, quoteTopUp, topUpCreditStops, topUpExample } from './credits.js';
 import { enhancePrompt } from './prompt-enhancer.js';
 import MarkdownIt from './vendor-markdown-it.js';
@@ -43,7 +44,7 @@ const sample = {
   id: 'northwind', mode: 'build', title: samplePrompt, turns: [
     { role: 'user', text: samplePrompt },
     { role: 'assistant', prompt: samplePrompt, provider: 'demo', lead: 'Demo layout.',
-      text: 'I composed a local page from your prompt. The generated site is open in the preview.\n\nChange the description and send it again to rebuild the page. Open Code to see the HTML.',
+      text: 'I composed a local page from your prompt. The generated site is open in the preview.\n\nChange the description and send it again to rebuild the page. Open Code to see the project files.',
       artifact: buildPage(samplePrompt), example: true },
   ],
 };
@@ -88,6 +89,8 @@ let toastTimer;
 let walletState = null;
 let busy = null;
 let currentArtifact = null;
+let projectFiles = [];
+let projectFile = 'index.html';
 let enhancement = null;
 let editDraft = null;
 let drawerOpen = false;
@@ -455,6 +458,25 @@ function linkResearchCitations(container, sources) {
   }
 }
 
+function showProjectFile(path) {
+  projectFile = path;
+  el('source-code').textContent = projectFiles.find(file => file.path === path)?.content ?? '';
+  let folder = '';
+  el('file-list').replaceChildren(...projectFiles.flatMap(file => {
+    const name = file.path.split('/').at(-1);
+    const parent = file.path.slice(0, -name.length);
+    const row = button(name, null, parent && 'nested', () => {
+      showProjectFile(file.path);
+      el('file-list').querySelector('[aria-current]').focus();
+    });
+    row.title = file.path;
+    if (file.path === path) row.setAttribute('aria-current', 'true');
+    const label = parent && parent !== folder ? [element('p', '', parent)] : [];
+    folder = parent;
+    return [...label, row];
+  }));
+}
+
 function renderPreview() {
   const build = mode === 'build' && (!!activeId || forceBuild);
   el('preview').hidden = !build;
@@ -464,8 +486,9 @@ function renderPreview() {
   const key = JSON.stringify(currentArtifact);
   if (key !== renderedArtifact) {
     renderedArtifact = key;
-    el('preview-frame').srcdoc = currentArtifact ? artifactHtml(currentArtifact, true) : '';
-    el('source-code').textContent = currentArtifact ? artifactHtml(currentArtifact) : '';
+    el('preview-frame').srcdoc = currentArtifact ? artifactHtml(currentArtifact) : '';
+    projectFiles = currentArtifact ? siteFiles(currentArtifact) : [];
+    showProjectFile('index.html');
   }
   const code = previewTab === 'code';
   el('preview-tab').setAttribute('aria-pressed', String(!code));
@@ -473,7 +496,8 @@ function renderPreview() {
   el('preview-frame').hidden = !currentArtifact || code;
   el('preview-browser').hidden = !currentArtifact || code;
   el('preview-empty').hidden = !!currentArtifact;
-  el('copy-code').disabled = !currentArtifact;
+  el('copy-code').hidden = !currentArtifact || !code;
+  el('download-site').disabled = !currentArtifact;
   el('code-tab').disabled = !currentArtifact;
   el('code-output').hidden = !currentArtifact || !code;
 }
@@ -1415,7 +1439,22 @@ el('close-preview').addEventListener('click', () => {
 });
 el('preview-tab').addEventListener('click', () => { previewTab = 'preview'; renderPreview(); });
 el('code-tab').addEventListener('click', () => { previewTab = 'code'; renderPreview(); });
-el('copy-code').addEventListener('click', () => { if (currentArtifact) void copyText(artifactHtml(currentArtifact)); });
+el('copy-code').addEventListener('click', () => {
+  const file = projectFiles.find(entry => entry.path === projectFile);
+  if (file) void copyText(file.content);
+});
+el('download-site').addEventListener('click', () => {
+  if (!currentArtifact) return;
+  const folder = currentArtifact.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'website';
+  const files = projectFiles.map(file => ({ ...file, path: folder + '/' + file.path }));
+  const address = URL.createObjectURL(new Blob([createZip(files)], { type: 'application/zip' }));
+  const download = element('a');
+  download.download = folder + '.zip';
+  download.href = address;
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(address), 10000);
+  notify('Website downloaded');
+});
 el('attach').addEventListener('click', () => el('attachment').click());
 el('remove-attachment').addEventListener('click', clearAttachment);
 el('attachment').addEventListener('change', async () => {

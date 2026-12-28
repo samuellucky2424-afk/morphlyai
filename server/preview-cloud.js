@@ -15,6 +15,8 @@ import { claimSignupBonus, manageRunpodBudget, privateKey, promoEmail, requestNe
 
 const initialCredits = 8000;
 const idleMinutes = 15;
+// Sessions last 30 days and slide forward on each visit, so active users stay signed in.
+const sessionSeconds = 30 * 24 * 60 * 60;
 const cookieName = '__Host-morphly-preview';
 const tokenPattern = /^[a-f0-9]{64}$/;
 const terminal = new Set(['complete', 'failed', 'cancelled', 'unknown']);
@@ -238,6 +240,18 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return account || null;
   }
 
+  // Slide a valid session forward and hand back a fresh cookie so active users are not signed out.
+  async function refreshSession(request) {
+    const token = sessionToken(request);
+    if (!tokenPattern.test(token || '')) return null;
+    await database(sql => sql`
+      update morphly_workspace.preview_sessions
+      set expires_at = now() + (${sessionSeconds} * interval '1 second')
+      where token_hash = ${toHash(token)} and expires_at > now()
+    `);
+    return sessionCookie(token, sessionSeconds);
+  }
+
   async function rateLimit(request, scope, email, maximum = 12, seconds = 300) {
     const allowed = await database(async sql => {
       const key = await abuseSecret(sql);
@@ -279,10 +293,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       `;
       await sql`
         insert into morphly_workspace.preview_sessions (token_hash, owner_id, email, expires_at)
-        values (${toHash(token)}, ${user.id}, ${user.email}, now() + interval '1 hour')
+        values (${toHash(token)}, ${user.id}, ${user.email}, now() + (${sessionSeconds} * interval '1 second'))
       `;
     });
-    return sessionCookie(token, 3600);
+    return sessionCookie(token, sessionSeconds);
   }
 
   const mainAuthOrigin = env.MORPHLY_CUSTOM_ORIGIN;
@@ -1170,6 +1184,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (live && route === 'feedback' && request.method === 'POST') return saveFeedback(request, account.id, database);
       if (route === 'session' && request.method === 'GET') {
         if (live) await database(sql => ensureWallet(sql, account.id));
+        const refreshed = await refreshSession(request);
         return send({
           account, authAvailable: true, live, authLinks: url.origin === mainAuthOrigin,
           provider: hasModelAccess(account.id) ? (hosted ? 'experiential' : 'runpod') : live ? null : 'demo',
@@ -1182,7 +1197,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
             pack: hasModelAccess(account.id) ? payments.pack : null,
             topUp: hasModelAccess(account.id) ? payments.topUp : null,
           } : {}),
-        });
+        }, 200, refreshed ? { 'Set-Cookie': refreshed } : {});
       }
       if (live && route === 'model/start' && request.method === 'POST') return startModel(account.id, request);
       if (route === 'credits/checkout' && request.method === 'POST') {

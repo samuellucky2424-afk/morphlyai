@@ -26,6 +26,9 @@ const researchProgress = new Map();
 const staticFiles = new Map([
   ['/','workspace.html', 'text/html; charset=utf-8'],
   ['/privacy', 'privacy.html', 'text/html; charset=utf-8'],
+  ['/terms', 'terms.html', 'text/html; charset=utf-8'],
+  ['/acceptable-use', 'acceptable-use.html', 'text/html; charset=utf-8'],
+  ['/refunds', 'refunds.html', 'text/html; charset=utf-8'],
   ['/marketing.css', 'marketing.css', 'text/css; charset=utf-8'],
   ['/marketing.js', 'marketing.js', 'text/javascript; charset=utf-8'],
   ['/manifest.webmanifest', 'manifest.webmanifest', 'application/manifest+json'],
@@ -38,6 +41,7 @@ const staticFiles = new Map([
   ['/artifact.js', 'artifact.js', 'text/javascript; charset=utf-8'],
   ['/zip.js', 'zip.js', 'text/javascript; charset=utf-8'],
   ['/credits.js', 'credits.js', 'text/javascript; charset=utf-8'],
+  ['/images.js', 'images.js', 'text/javascript; charset=utf-8'],
   ['/prompt-enhancer.js', 'prompt-enhancer.js', 'text/javascript; charset=utf-8'],
   ['/answer-format.js', 'answer-format.js', 'text/javascript; charset=utf-8'],
   ['/instrument-serif.woff2', 'instrument-serif.woff2', 'font/woff2'],

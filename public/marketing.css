@@ -84,7 +84,9 @@ h3 { font-size: 1.05rem; line-height: 1.3; }
 .policy h1 { max-width: none; font-size: clamp(3.4rem, 8vw, 5.6rem); }
 .policy h2 { font-size: clamp(2rem, 4vw, 2.9rem); margin-bottom: 16px; }
 .policy p { color: var(--muted); }
-.policy p + p, .policy h1 + p { margin-top: 14px; }
+.policy p + p, .policy h1 + p, .policy ul + p { margin-top: 14px; }
+.policy ul { margin: 12px 0 0; padding-left: 22px; color: var(--muted); }
+.policy li + li { margin-top: 8px; }
 
 dialog { width: min(calc(100% - 32px), 440px); padding: 25px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); }
 dialog::backdrop { background: rgba(23, 26, 20, .52); }

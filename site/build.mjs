@@ -90,7 +90,10 @@ function frame({ path, title, description, body }) {
       <a href="${homePath}#features">Features</a>
       <a href="/pricing">Pricing</a>
       <a href="${homePath}#install">Install on mobile</a>
+      <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
+      <a href="/acceptable-use">Acceptable use</a>
+      <a href="/refunds">Refunds</a>
       ${reviewsUrl ? `<a href="${reviewsUrl}" rel="noopener noreferrer">Read or leave a review</a>` : ''}
       ${clarityId ? '<button type="button" id="analytics-settings">Analytics preferences</button>' : ''}
     </nav>
@@ -209,7 +212,7 @@ const robots = [
   'User-agent: *', 'Disallow: /',
   'Allow: /$',
   ...pages.map(({ path }) => 'Allow: ' + path + '$'),
-  'Allow: /privacy$',
+  'Allow: /privacy$', 'Allow: /terms$', 'Allow: /acceptable-use$', 'Allow: /refunds$',
   'Allow: /sitemap.xml$', 'Allow: /marketing.css$', 'Allow: /marketing.js$', 'Allow: /instrument-serif.woff2$',
   'Allow: /manifest.webmanifest$', 'Allow: /morphly-icon-180.png$', 'Allow: /morphly-icon-192.png$', 'Allow: /morphly-icon-512.png$',
   'Sitemap: ' + origin + '/sitemap.xml',

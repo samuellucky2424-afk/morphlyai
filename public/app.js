@@ -257,7 +257,28 @@ function localArtwork(artwork) {
   return canvas;
 }
 
-function renderSteps(steps) {
+function copyButton(value, label) {
+  const node = button('Copy', 'copy', 'text-button code-copy', () => copyText(value));
+  node.setAttribute('aria-label', label);
+  return node;
+}
+
+function addCodeCopy(text) {
+  for (const block of text.querySelectorAll('pre')) {
+    const code = block.querySelector('code');
+    const value = (code || block).textContent.replace(/\n$/, '');
+    if (!value.trim()) continue;
+    const language = code?.className.match(/^language-([\w+#.-]{1,20})$/)?.[1] || 'Code';
+    const frame = element('div', 'code-block');
+    const heading = element('div', 'code-block-heading');
+    heading.append(element('span', '', language), copyButton(value, 'Copy code'));
+    block.replaceWith(frame);
+    block.tabIndex = 0;
+    frame.append(heading, block);
+  }
+}
+
+function renderSteps(steps, copyable = false) {
   const labels = { write_file: 'Wrote file', web_search: 'Searched the web' };
   const list = element('ol', 'code-steps');
   list.setAttribute('aria-label', 'Commands and output');
@@ -271,6 +292,12 @@ function renderSteps(steps) {
     const status = step.running ? 'Running…' : Number.isInteger(step.exitCode)
       ? step.exitCode === 0 ? 'Done' : 'Exit code ' + step.exitCode : step.failed ? 'Failed' : 'Done';
     heading.append(element('span', 'code-status' + (step.failed ? ' failed' : ''), status));
+    // Long commands and files are saved with a gap, so a copy of one would not run.
+    const written = step.tool === 'write_file';
+    const value = written && !step.failed ? step.output : step.tool === 'run_command' ? step.input : '';
+    if (copyable && value && !value.includes('\n[…]\n')) {
+      heading.append(copyButton(value, written ? 'Copy file' : 'Copy command'));
+    }
     row.append(heading);
     if (step.output) {
       const output = element('pre', '', step.output);
@@ -306,9 +333,10 @@ function renderMessages(scroll) {
         }));
       }
     } else {
-      if (turn.steps?.length) message.append(renderSteps(turn.steps));
+      if (turn.steps?.length) message.append(renderSteps(turn.steps, true));
       const text = element('div', 'answer-text');
       text.innerHTML = formatAnswer(turn.text);
+      addCodeCopy(text);
       if (turn.researchProfile) linkResearchCitations(text, turn.sources ?? []);
       if (turn.lead) {
         let lead = text.firstElementChild;

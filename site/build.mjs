@@ -38,7 +38,7 @@ const activationCredits = Number(env.MORPHLY_ACTIVATION_CREDITS);
 const textPricing = env.MORPHLY_TEXT_PROVIDER === 'experiential'
   ? '<li><h3>Pick a response quality</h3><p>The quality setting changes the model and response budget. Text usage is billed by token.</p></li>'
   : '<li><h3>See the cost of a reply</h3><p>' +
-    Object.values(modes).filter(mode => mode.charge).map(mode => mode.label + ' costs ' + mode.charge + ' credits').join(', ') +
+    Object.values(modes).filter(mode => mode.charge && !mode.limited).map(mode => mode.label + ' costs ' + mode.charge + ' credits').join(', ') +
     ' per completed request.' + (Number.isSafeInteger(activationCredits) && activationCredits > 0
       ? ' Starting the model costs ' + activationCredits + ' credits once it is ready.' : '') + '</p></li>';
 

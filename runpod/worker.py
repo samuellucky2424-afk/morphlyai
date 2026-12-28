@@ -11,6 +11,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from code_tool import code_request, run_code
 from model_manifest import DIRECTORY, READY_FILE, REPOSITORY, REVISION, SHARDS
 from research_tool import MODES, run_research
 import stage_model
@@ -24,6 +25,7 @@ DEEP_REASONING_TOKENS = 224
 CHAT_COMPLETION_TOKENS = 768
 STANDARD_COMPLETION_TOKENS = 1024
 DEEP_COMPLETION_TOKENS = 1152
+DEFAULT_CONTEXT_TOKENS = 8192
 startup_lock = threading.Lock()
 llama_process = None
 offloaded_layers = None
@@ -63,6 +65,7 @@ def final_answer(message):
 
 
 def handler(job):
+    received = time.monotonic()
     data = job.get("input")
     if data == {"operation": "stage_model"}:
         yield stage()
@@ -84,13 +87,25 @@ def handler(job):
     ):
         yield {"research_stage": "failed", "error": "Research is unavailable."}
         return
+    code = None
+    if data.get("code") is not None:
+        try:
+            code = code_request(data["code"])
+        except ValueError:
+            yield {"error": "Code is unavailable."}
+            return
     try:
         ensure_llama()
     except (OSError, RuntimeError) as error:
         print(f"Model startup failed: {error}", flush=True)
         yield {"error": "The model is not ready."}
         return
-    if research:
+    if code:
+        # The job's execution limit is 690 seconds, including a cold model load.
+        yield from run_code(messages, code, research_completion, final_answer, context_tokens(),
+                            deadline=min(time.monotonic() + 480, received + 660),
+                            details={"model": REPOSITORY, "revision": REVISION})
+    elif research:
         yield from run_research(question, research, research_completion, infer)
     elif data.get("fast_chat") is True and not data["deep_reasoning"]:
         yield from stream_chat(messages, measure_gpu=data.get("measure_gpu") is True)
@@ -283,6 +298,14 @@ def demo_check():
         return {**result, "staged_files_removed": True}
 
 
+def context_tokens():
+    try:
+        value = int(os.environ.get("MORPHLY_CONTEXT_TOKENS") or DEFAULT_CONTEXT_TOKENS)
+    except ValueError:
+        value = DEFAULT_CONTEXT_TOKENS
+    return min(131072, max(DEFAULT_CONTEXT_TOKENS, value))
+
+
 def model_volume_mounted():
     try:
         mounts = Path("/proc/self/mountinfo").read_text().splitlines()
@@ -358,7 +381,7 @@ def launch_llama(timeout=540):
     with tempfile.TemporaryFile() as startup_log:
         process = subprocess.Popen([
             "/app/llama-server", "--model", model, "--host", "127.0.0.1", "--port", "8032",
-            "--n-gpu-layers", "all", "--ctx-size", "8192", "--parallel", "1",
+            "--n-gpu-layers", "all", "--ctx-size", str(context_tokens()), "--parallel", "1",
             "--load-mode", "mmap" if use_cache else "none",
             "--jinja", "--reasoning-format", "deepseek", "--no-webui", "--log-verbosity", "3",
         ], stdout=startup_log, stderr=startup_log)

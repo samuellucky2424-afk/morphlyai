@@ -188,6 +188,14 @@ button { border: 0; background: transparent; }
 .research-options select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
 .research-options small { flex-basis: 100%; }
 .artwork { display: block; width: min(100%, 480px); height: auto; border: 1px solid var(--line); border-radius: 14px; }
+.code-steps { display: grid; gap: 8px; margin: 0 0 13px; padding: 0; list-style: none; }
+.code-step { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); }
+.code-step-heading { display: flex; align-items: baseline; gap: 9px; padding: 9px 12px; font-size: 13px; }
+.code-step-heading code { flex: 1; min-width: 0; max-height: 9.6em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; line-height: 1.6; }
+.code-prompt { color: var(--muted); user-select: none; }
+.code-step-label, .code-status { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+.code-status.failed { color: var(--danger); }
+.code-step pre { max-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; border-top: 1px solid var(--line); background: var(--surface); font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pending-message { color: var(--muted); }
 .streaming-answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
 .composer-wrap { padding: 0 clamp(14px, 2vw, 27px) 16px; }

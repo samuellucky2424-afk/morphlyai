@@ -106,6 +106,7 @@ function validatedRun(body, account) {
       typeof body.researchProfile !== 'string' || !Object.hasOwn(researchModes, body.researchProfile))) {
     throw new HttpError(400, 'Choose a supported research mode.');
   }
+  if (modes[body.mode].limited) throw new HttpError(503, modes[body.mode].label + ' needs the hosted workspace.');
   if (!localResearch && body.researchProfile && body.researchProfile !== 'web') {
     throw new HttpError(503, 'Configure the local research service to use this mode.');
   }

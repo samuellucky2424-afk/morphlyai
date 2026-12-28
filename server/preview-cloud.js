@@ -1,7 +1,8 @@
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedImage, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, streamedAnswer } from './inference.js';
+import { answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, generatedImage, generatedPage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer } from './inference.js';
+import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
 import { createPayments, sandboxBachsEnv } from './payments.js';
@@ -43,6 +44,7 @@ function publicJob(row) {
     status: row.status === 'unknown' ? (row.provider === 'experiential' ? 'pending' : 'review')
       : terminal.has(row.status) ? row.status : 'pending',
     output: row.result,
+    ...(row.mode === 'code' && row.dispatch_input?.codeSteps ? { steps: row.dispatch_input.codeSteps } : {}),
     ...(row.status === 'submitted' && row.dispatch_input?.fastChat
       ? { streaming: true, partial: row.dispatch_input.partial || '' } : {}),
     ...(row.result?.researchFailed ? { researchStage: 'failed' }
@@ -60,7 +62,7 @@ function failureText(row) {
   return 'The run ended early. Your reserved credits were returned.';
 }
 
-export function createPreviewCloud({ demoProvider, env = process.env, makePool = postgres, transport = fetch }) {
+export function createPreviewCloud({ demoProvider, env = process.env, makePool = postgres, transport = fetch, loadSandbox }) {
   const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_DATABASE_URL } = env;
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !SUPABASE_DATABASE_URL) return null;
   const authURL = new URL(SUPABASE_URL);
@@ -93,6 +95,12 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     : null;
   const advancedResearch = live && !hosted && Boolean(inference) && env.MORPHLY_ADVANCED_RESEARCH === '1';
   const profiles = advancedResearch ? ['web', 'deep', ...(env.MORPHLY_RESEARCH_TOR === '1' ? ['tor'] : [])] : ['web'];
+  const codeTools = live && !hosted && inference && env.MORPHLY_CODE === '1'
+    ? createCodeTools({ env, loadSandbox, search: inference.canSearch
+        ? query => searchBrave(query, env.BRAVE_SEARCH_API_KEY, transport) : null })
+    : null;
+  // Code runs commands, so it stays limited to approved testers.
+  const hasCodeAccess = owner => Boolean(codeTools) && testers.has(owner.toLowerCase());
   const researchHealth = env.MORPHLY_RESEARCH_HEALTH_ORIGIN ? new URL(env.MORPHLY_RESEARCH_HEALTH_ORIGIN) : null;
   if (researchHealth && (researchHealth.protocol !== 'https:' || researchHealth.username || researchHealth.password ||
       researchHealth.pathname !== '/' || researchHealth.search || researchHealth.hash)) {
@@ -180,6 +188,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     `);
     const threads = {};
     let pendingRun = null;
+    // Older transcripts are left out to keep the session response small.
+    const withSteps = new Set(history.filter(row => row.mode === 'code').slice(0, 25).map(row => row.id));
     for (const row of history.reverse()) {
       const thread = threads[row.thread_id] ||= { id: row.thread_id, mode: row.mode, title: row.title, turns: [] };
       thread.turns.push({ role: 'user', prompt: row.prompt, attachmentName: row.attachment_name,
@@ -188,6 +198,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         thread.turns.push({
           ...(row.status === 'complete' ? row.result : { text: failureText(row),
             researchFailed: row.result?.researchFailed === true }),
+          ...(row.mode === 'code' && { steps: withSteps.has(row.id) ? row.result?.steps : undefined }),
           role: 'assistant', prompt: row.prompt, provider: row.status === 'complete' ? row.provider : null,
         });
       } else {
@@ -385,6 +396,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const base = {
       available, cost: activationCost, idleMinutes,
       research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
+      code: hasCodeAccess(owner),
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {
@@ -530,10 +542,12 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       return;
     }
     const fastChat = live && !hosted && run.mode === 'chat' && run.purpose !== 'activation';
+    const toolToken = run.mode === 'code' ? randomBytes(32).toString('hex') : null;
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
         dispatch_input = ${sql.json({ sources: prepared.sources, sentAt: Date.now(), fastChat,
-          ...(researchProfile && { researchProfile, researchStage: 'preparing' }) })}
+          ...(researchProfile && { researchProfile, researchStage: 'preparing' }),
+          ...(toolToken && { toolHash: toHash(toolToken), codeSteps: [] }) })}
       where id = ${id} and status = 'reserved' returning id
     `);
     if (!claimed) return;
@@ -543,7 +557,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
     try {
       const providerJob = await (run.purpose === 'activation' ? inference.activate()
-        : inference.submit({ ...run, ...prepared, stream: fastChat, researchProfile }));
+        : inference.submit({ ...run, ...prepared, stream: fastChat, researchProfile,
+          ...(toolToken && { code: { run: id, token: toolToken, tools: codeTools.tools, max_steps: maxCodeSteps } }) }));
       await database(sql => sql`
         update morphly_workspace.runs set status = 'submitted', provider_job_id = ${providerJob}
         where id = ${id} and status in ('dispatching','unknown')
@@ -651,6 +666,9 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (run.mode === 'research' && run.researchProfile && !profiles.includes(run.researchProfile)) {
       throw new PreviewError(503, 'This research mode is unavailable.');
     }
+    if (run.mode === 'code' && !hasCodeAccess(owner)) {
+      throw new PreviewError(403, 'Code is unavailable for this account.');
+    }
     if (hosted) {
       const tier = qualityTiers.find(entry => entry.id === (run.quality ?? defaultQuality));
       if (!tier) throw new PreviewError(400, 'Choose a supported response quality.');
@@ -687,6 +705,84 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return send({ model: await modelSnapshot(owner), wallet: await walletSnapshot(owner) }, 202);
   }
 
+  function activityTime(row, provider) {
+    const sentAt = row.dispatch_input?.sentAt;
+    const duration = Number(provider.delayTime) + Number(provider.executionTime);
+    // Start the idle clock at provider completion, even if a tab resumes later.
+    return live && row.endpoint_id === inference.endpoint && Number.isFinite(sentAt)
+      ? new Date(Math.min(Date.now(), sentAt + (Number.isFinite(duration) && duration >= 0 ? duration : 0))).toISOString()
+      : null;
+  }
+
+  // The worker calls this once per tool. Its token works only for one open run and a fixed number of steps.
+  async function runTool(request) {
+    const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') || '')?.[1];
+    if (!token) throw new PreviewError(401, 'Authentication required.');
+    const body = await requestJson(request);
+    if (typeof body?.run !== 'string' || !uuid.test(body.run)) throw new PreviewError(400, 'Invalid run.');
+    let call;
+    try { call = parseToolCall(body, codeTools.tools); }
+    catch (error) {
+      if (error instanceof CodeToolError) throw new PreviewError(error.status, error.message);
+      throw error;
+    }
+    const [run] = await database(sql => sql`
+      update morphly_workspace.runs r set dispatch_input = jsonb_set(r.dispatch_input, '{codeSteps}',
+          (r.dispatch_input->'codeSteps') || ${sql.json([pendingStep(call)])})
+      from morphly_workspace.run_history h
+      where r.id = ${body.run} and h.run_id = r.id and r.mode = 'code'
+        and r.status in ('dispatching', 'submitted', 'unknown')
+        and r.dispatch_input->>'toolHash' = ${toHash(token)}
+        and r.created_at > now() - interval '20 minutes'
+        and jsonb_array_length(r.dispatch_input->'codeSteps') < ${maxCodeSteps}
+      returning r.owner_id, h.thread_id, r.dispatch_input->'codeSteps' as steps
+    `);
+    if (!run || !hasCodeAccess(run.owner_id)) throw new PreviewError(403, 'This run cannot use more tools.');
+    const earlier = run.steps.slice(0, -1);
+    const first = earlier.every(step => step.tool === 'web_search');
+    let result;
+    let unavailable = false;
+    try {
+      result = await codeTools.execute({ owner: run.owner_id, thread: run.thread_id, first, call });
+    } catch (error) {
+      unavailable = true;
+      console.error('Morphly Code tool failed: ' + call.name + ' ' + (error?.response?.status || error?.name || 'Error'));
+      result = { output: call.name === 'web_search' ? 'Web search is unavailable.' : 'The sandbox is unavailable.', failed: true };
+    }
+    await database(sql => sql`
+      update morphly_workspace.runs set dispatch_input = jsonb_set(dispatch_input,
+        ${['codeSteps', String(earlier.length)]}::text[], ${sql.json(finishedStep(call, result))})
+      where id = ${body.run} and status in ('dispatching', 'submitted', 'unknown')
+        and dispatch_input->>'toolHash' = ${toHash(token)}
+    `);
+    return send({ output: result.output, exit_code: result.exitCode ?? null, failed: Boolean(result.failed) }, unavailable ? 503 : 200);
+  }
+
+  async function finishCode(row, provider) {
+    // Read the steps again. The worker may have added some since this poll began.
+    const [current] = await database(sql => sql`
+      select r.dispatch_input->'codeSteps' as steps, h.thread_id
+      from morphly_workspace.runs r join morphly_workspace.run_history h on h.run_id = r.id
+      where r.id = ${row.id} and r.status = 'submitted'
+    `);
+    if (!current) return;
+    const steps = settledSteps(current.steps);
+    const supported = codeCompleted(provider.output);
+    const text = provider.status === 'COMPLETED' && supported ? finalAnswer(provider.output) : '';
+    if (text) {
+      await settle(row.id, 'complete', modes.code.charge, { text, steps,
+        ...(answerLimitReached(provider.output, 'code') && { truncated: true }) }, activityTime(row, provider));
+    } else if (provider.status === 'CANCELLED') {
+      await settle(row.id, 'cancelled', 0, { steps });
+    } else {
+      await settle(row.id, 'failed', 0, { steps, error: (provider.status === 'COMPLETED' && !supported && !steps.length
+        ? 'The model could not start Code.' : 'The model did not finish this Code request.') + ' Your reserved credits were returned.' });
+    }
+    if (steps.some(step => step.tool !== 'web_search')) {
+      await codeTools?.release(row.owner_id, current.thread_id).catch(() => { /* The session timeout stops it. */ });
+    }
+  }
+
   async function reconcile(row, cancel) {
     const profile = row.dispatch_input?.researchProfile;
     const researchFailure = provider => profile
@@ -701,6 +797,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (missing && Date.now() - new Date(row.created_at).getTime() >= 16 * 60_000) {
         await settle(row.id, 'failed', 0, researchFailure());
       }
+      return;
+    }
+    if (row.mode === 'code' && ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
+      await finishCode(row, provider);
       return;
     }
     if (provider.status === 'COMPLETED') {
@@ -731,12 +831,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         await settle(row.id, 'failed');
         return;
       }
-      const sentAt = row.dispatch_input?.sentAt;
-      const duration = Number(provider.delayTime) + Number(provider.executionTime);
-      // Start the idle clock at provider completion, even if a tab resumes later.
-      const activityAt = live && row.endpoint_id === inference.endpoint && Number.isFinite(sentAt)
-        ? new Date(Math.min(Date.now(), sentAt + (Number.isFinite(duration) && duration >= 0 ? duration : 0))).toISOString()
-        : null;
+      const activityAt = activityTime(row, provider);
       const credits = row.purpose === 'activation' ? Number(row.reserved)
         : row.mode === 'image' ? 48 : modes[row.mode].charge;
       await settle(row.id, 'complete', credits, output, activityAt);
@@ -798,6 +893,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   return {
+    ...(codeTools && { tool: runTool }),
     webhook: (request, sandbox) => (sandbox ? sandboxPayments : payments).webhook(request),
     async readiness() {
       const [databaseStatus, authStatus] = await Promise.allSettled([

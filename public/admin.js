@@ -27,7 +27,7 @@ const sections = {
 };
 const kinds = { charge: 'Spent', release: 'Returned', purchase: 'Purchased', grant: 'Granted', admin_grant: 'Admin grant',
   referral_reward: 'Referral reward', referral_reversal: 'Referral reversal' };
-const modes = { chat: 'Chat', reason: 'Deep Reasoning', build: 'Build', research: 'Web Research', image: 'Saved image run' };
+const modes = { chat: 'Chat', reason: 'Deep Reasoning', build: 'Build', code: 'Code', research: 'Web Research', image: 'Saved image run' };
 const categories = { bug: 'Bug report', idea: 'Feature idea', billing: 'Billing', other: 'Other' };
 const trendLabels = { USD: 'Revenue (USD)', NGN: 'Revenue (NGN)', signups: 'New sign-ups', charge: 'Credits used', release: 'Credits returned' };
 const runpodNotes = {

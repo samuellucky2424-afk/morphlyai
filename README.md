@@ -62,6 +62,32 @@ Redeploy after changing variables. No secrets are required for the protected gue
 
 The local demo uses scripted examples, a sample HTML preview, a landscape drawing and curated research links. The SQLite database is kept under `.data/` by default. `MORPHLY_DB_PATH` overrides the database location and `PORT` defaults to `4173`.
 
+## Code mode
+
+Code lets the model write files, run Bash commands and search the web, then read the results before its next step. Each conversation has its own [Vercel Sandbox](https://vercel.com/docs/sandbox), a separate Linux machine. Commands never run on the RunPod worker or in the Vercel function. Code is off by default and only the accounts in `MORPHLY_TESTER_USER_ID` and `MORPHLY_TESTER_USER_IDS` can use it.
+
+To turn it on, in this order:
+
+1. Apply `supabase/migrations/20261228080000_morphly_code_mode.sql`.
+2. Deploy the workspace with `MORPHLY_CODE` unset.
+3. Deploy the RunPod worker from `runpod/`, including `code_tool.py`, with `MORPHLY_TOOL_ORIGIN` set to the workspace's exact HTTPS origin. Test it on a staging endpoint first. See the [worker setup](runpod/README.md#code-mode).
+4. Set `MORPHLY_CODE=1` on Vercel and redeploy.
+
+Set `MORPHLY_CODE=0` and redeploy to turn it off. A worker without Code support returns the reserved credits.
+
+| Limit | Value |
+| --- | --- |
+| Steps per message | 12 |
+| Time per command | 40 seconds |
+| Tool time per message | About 8 minutes, inside the existing GPU job limit |
+| Output the model reads per command | 8,000 characters |
+| Sandbox | 1 vCPU, 2 GB memory, stopped after each message and after 10 minutes at most |
+| Saved files | Kept between messages, and expire 7 days after the last one |
+
+Sandboxes get no environment variables or credentials. They can reach only npm, PyPI and GitHub. Set `MORPHLY_CODE_ALLOWED_HOSTS` to a comma-separated list of exact host names to replace that list. Each run gets a random token that works for that run only, stops at the step limit, and is revoked when the run ends.
+
+A completed Code message costs the fixed amount in `public/modes.js`, currently 60 credits from a 78-credit hold. Vercel bills sandbox time separately from the RunPod budget in the admin dashboard, so set a spend limit in Vercel. The production endpoint has one GPU worker, so other users wait while a Code message runs. Before opening Code to every account, add GPU workers, compare the price with measured costs, and name the sandbox in the privacy policy.
+
 ## Accounts
 
 Use **Sign up** with an email and a password of at least 12 characters. Local sign-up opens the account immediately. Hosted sign-up requires email confirmation. **Log in** restores the account's wallet and conversation history. Open the account avatar to sign out or manage saved memories in the hosted preview. Guests have a separate browser workspace.

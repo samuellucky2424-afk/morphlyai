@@ -39,3 +39,28 @@ test('studioDuration clamps to the 3-16 second range', () => {
   assert.equal(studioDuration('x'), 5);
   assert.equal(studioDuration(8), 8);
 });
+
+test('studioReserveCredits prices the solution tools per second and rounds up', async () => {
+  const { studioReserveCredits, studioSeconds, scriptSeconds, morphlyPerViduCredit } = await import('../public/studio-pricing.js');
+  // Short Drama Ads at 1080p = 40 credits/s; 15s => 600 Vidu credits.
+  assert.equal(studioReserveCredits('dramaads', '1080p', 15), Math.ceil(40 * 15 * morphlyPerViduCredit));
+  // Music Video at 1080p = 10 credits/s.
+  assert.equal(studioReserveCredits('mv', '1080p', 30), Math.ceil(10 * 30 * morphlyPerViduCredit));
+  // Short Play at 720p = 30 credits/s; length comes from the script.
+  assert.equal(studioReserveCredits('shortplay', '720p', 60), Math.ceil(30 * 60 * morphlyPerViduCredit));
+  // Unknown tool/resolution => null.
+  assert.equal(studioReserveCredits('mv', '2K', 30), null);
+  assert.equal(studioReserveCredits('nope', '1080p', 10), null);
+  // At least 1 credit.
+  assert.ok(studioReserveCredits('mv', '540p', 10) >= 1);
+});
+
+test('studioSeconds clamps to each tool range and scriptSeconds estimates from length', async () => {
+  const { studioSeconds, scriptSeconds, studioDurationLimits } = await import('../public/studio-pricing.js');
+  assert.equal(studioSeconds('dramaads', 999), 30);
+  assert.equal(studioSeconds('dramaads', 1), 4);
+  assert.equal(studioSeconds('mv', 'x'), studioDurationLimits.mv.default);
+  // ~400 chars per minute; 800 chars => ~120s, clamped to shortplay range.
+  assert.equal(scriptSeconds('a'.repeat(800)), 120);
+  assert.equal(scriptSeconds(''), studioDurationLimits.shortplay.min);
+});

@@ -3,8 +3,11 @@
 // wallet, shows a real credit estimate, and runs each generation through the same reserve →
 // dispatch → poll /api/jobs flow the workspace uses. Finished videos are stored in Supabase
 // Storage by the gateway and shown here; "My creations" remembers them per account in the browser.
-import { studioTools, studioToolOrder } from './studio-tools.js';
-import { videoCredits, studioVideoModel, videoDurations } from './studio-pricing.js';
+import { studioTools, studioToolOrder, isStudioVideoTool } from './studio-tools.js';
+import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds } from './studio-pricing.js';
+
+// Short Drama Ads accepts these exact durations (seconds); the gateway validates the same set.
+const dramaAdsDurations = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 25, 30];
 
 const $ = id => document.getElementById(id);
 
@@ -29,6 +32,11 @@ const toolMeta = {
   drama: { verb: 'Generate scene', defaults: { prompt: '', duration: '12 seconds', resolution: '720p', ratio: '16:9', audio: true } },
   avatar: { verb: 'Generate avatar', defaults: { speech: 'Write a script', prompt: '', direction: '', voice: 'Natural', duration: '8 seconds', resolution: '720p', ratio: '9:16', audio: true, consent: false } },
   edit: { verb: 'Generate', defaults: { source: 'Upload video', prompt: '', effect: 'Background', duration: '5 seconds', resolution: '720p', ratio: 'Original', consent: false } },
+  dramaads: { verb: 'Generate drama ad', defaults: { prompt: '', duration: '15 seconds', resolution: '1080p', ratio: '16:9', bgm: true } },
+  mv: { verb: 'Generate music video', defaults: { prompt: '', resolution: '1080p', ratio: '9:16', quality: 'Standard', lipSync: false, subtitle: false, language: '' } },
+  shortplay: { verb: 'Generate drama', defaults: { title: '', script: '', resolution: '1080p', ratio: '9:16', style: '', language: 'English', speed: 'Normal', lipsync: true, subtitle: false } },
+  trending: { verb: 'Generate', defaults: { prompt: '', resolution: '1080p', ratio: '16:9' } },
+  ecom: { verb: 'Generate', defaults: { prompt: '', resolution: '1080p', ratio: '9:16' } },
 };
 const modes = studioToolOrder.map(id => ({ ...studioTools[id], ...toolMeta[id] }));
 const toolById = id => modes.find(m => m.id === id);
@@ -48,7 +56,9 @@ function resolutionsFor(id) { return serverTools?.find(x => x.id === id)?.resolu
 // ---- session + wallet -------------------------------------------------------
 async function api(path, body) {
   const options = { signal: AbortSignal.timeout(path === 'jobs' ? 25000 : 12000), headers: {} };
-  if (/^(jobs|session)/.test(path)) options.headers['X-Morphly-Workspace'] = account?.id || 'guest';
+  // The session is identified by the auth cookie. Only job calls carry the workspace header, and
+  // only once we know the account id — the server rejects a header that doesn't match the session.
+  if (/^jobs/.test(path) && account?.id) options.headers['X-Morphly-Workspace'] = account.id;
   if (body) { options.method = 'POST'; options.headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
   const response = await fetch('/api/' + path, options);
   const result = await response.json().catch(() => ({}));
@@ -88,9 +98,17 @@ function renderWallet() {
 }
 
 // ---- credit estimate --------------------------------------------------------
+function finite(cost) { return Number.isFinite(cost) ? cost : null; }
 function estimate() {
-  const cost = videoCredits(studioVideoModel, state().resolution, durationInt(state().duration));
-  return Number.isFinite(cost) ? cost : null;
+  const st = state();
+  if (isStudioVideoTool(selected)) return finite(videoCredits(studioVideoModel, st.resolution, durationInt(st.duration)));
+  // Solution tools price per second on their own rates; their length comes from the chosen duration,
+  // the uploaded audio, or the script. Returns null until that length is known, so the UI can prompt.
+  if (selected === 'dramaads') return finite(studioReserveCredits('dramaads', st.resolution, parseInt(st.duration, 10)));
+  if (selected === 'mv') { const s = files().track?.[0]?.seconds; return s ? finite(studioReserveCredits('mv', st.resolution, s)) : null; }
+  if (selected === 'shortplay') return st.script?.trim() ? finite(studioReserveCredits('shortplay', st.resolution, scriptSeconds(st.script))) : null;
+  if (selected === 'trending') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('trending', st.resolution, s)) : null; }
+  return null;
 }
 function renderEstimate() {
   const wired = toolWired(selected);
@@ -102,7 +120,14 @@ function renderEstimate() {
     return;
   }
   if (!account) { $('estimateValue').textContent = 'Sign in to generate'; $('estimateNote').textContent = 'Open Morphly to sign in.'; return; }
-  if (cost == null) { $('estimateValue').textContent = 'Credit estimate'; $('estimateNote').textContent = 'Choose a resolution and duration.'; return; }
+  if (cost == null) {
+    $('estimateValue').textContent = 'Credit estimate';
+    $('estimateNote').textContent = selected === 'mv' ? 'Attach an audio track to see the price.'
+      : selected === 'shortplay' ? 'Write a script to see the price.'
+      : selected === 'trending' ? 'Add a source video to see the price.'
+      : 'Choose a resolution and duration.';
+    return;
+  }
   $('estimateValue').textContent = 'Up to ' + cost.toLocaleString() + ' credits';
   const short = wallet && wallet.available < cost;
   $('estimateNote').textContent = short ? 'Not enough credits — add more on Morphly.' : 'Charged only for what the video uses.';
@@ -133,9 +158,31 @@ function encodeImage(file, maxDim) {
   });
 }
 
-async function encodeAll(list) {
-  const maxDim = list.length > 1 ? 1024 : 1280;
+async function encodeAll(list, maxDimOverride) {
+  const maxDim = maxDimOverride || (list.length > 1 ? 1024 : 1280);
   return Promise.all(list.map(item => encodeImage(item.file, maxDim)));
+}
+
+// ---- audio encoding (Music Video) -------------------------------------------
+// Read an audio file to a base64 data URI (what the gateway forwards to Vidu) and measure its
+// length. The whole request must stay under Vercel's 4.5 MB body limit, so the clip is capped here.
+function readDataUri(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('That file could not be read.'));
+    reader.readAsDataURL(file);
+  });
+}
+function mediaSeconds(file) {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const el = document.createElement('audio');
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => { URL.revokeObjectURL(url); resolve(Number.isFinite(el.duration) ? Math.round(el.duration) : null); };
+    el.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    el.src = url;
+  });
 }
 
 // ---- generation -------------------------------------------------------------
@@ -158,19 +205,72 @@ function validate() {
   if (!account) return 'Sign in on Morphly to generate.';
   const st = state(), f = files();
   const imgs = f.reference || [];
-  if (!imgs.length) return selected === 'avatar' ? 'Add a character image first.'
-    : selected === 'ads' ? 'Add a product image first.' : 'Add a starting or reference image.';
-  if (selected === 'avatar') {
-    if (st.speech === 'Upload audio') return 'Uploaded-voice avatars need Vidu’s real-time engine — use “Write a script” for now.';
-    if (!st.prompt.trim()) return 'Write what the character should say.';
-    if (!st.consent) return 'Confirm you have permission to use this likeness and voice.';
-  } else if (!st.prompt.trim()) {
-    return 'Enter your creative brief first.';
+  if (isStudioVideoTool(selected)) {
+    if (!imgs.length) return selected === 'avatar' ? 'Add a character image first.'
+      : selected === 'ads' ? 'Add a product image first.' : 'Add a starting or reference image.';
+    if (selected === 'avatar') {
+      if (st.speech === 'Upload audio') return 'Uploaded-voice avatars need Vidu’s real-time engine — use “Write a script” for now.';
+      if (!st.prompt.trim()) return 'Write what the character should say.';
+      if (!st.consent) return 'Confirm you have permission to use this likeness and voice.';
+    } else if (!st.prompt.trim()) {
+      return 'Enter your creative brief first.';
+    }
+  } else if (selected === 'dramaads') {
+    if (!imgs.length) return 'Add at least one product or scene image.';
+    if (!st.prompt.trim()) return 'Enter your ad brief first.';
+  } else if (selected === 'mv') {
+    if (!imgs.length) return 'Add at least one image.';
+    if (!f.track?.[0]) return 'Attach an audio track (MP3, WAV, AAC or M4A).';
+  } else if (selected === 'shortplay') {
+    if (!st.title?.trim()) return 'Give your drama a title.';
+    if (st.title.trim().length > 20) return 'The title must be 20 characters or fewer.';
+    if (!st.script?.trim()) return 'Write the drama script first.';
   }
   const cost = estimate();
-  if (cost == null) return 'Choose a supported resolution and duration.';
+  if (cost == null) return selected === 'mv' ? 'Attach an audio track to price this.'
+    : selected === 'shortplay' ? 'Write a script to price this.' : 'Choose a supported resolution and duration.';
   if (wallet && wallet.available < cost) return 'You need ' + cost.toLocaleString() + ' available credits for this.';
   return '';
+}
+
+// Build the per-tool /api/jobs request body. Field names match the gateway's validateStudio contract.
+async function buildRequest() {
+  const st = state();
+  const base = { requestId: crypto.randomUUID(), threadId: crypto.randomUUID(), mode: selected, resolution: st.resolution };
+  const aspect = st.ratio && st.ratio !== 'Original' ? st.ratio : undefined;
+  if (isStudioVideoTool(selected)) {
+    return { ...base, prompt: composePrompt().slice(0, 6000) || 'Generate a video.', images: await encodeAll(files().reference),
+      duration: durationInt(st.duration), audio: selected === 'avatar' ? true : st.audio !== false, aspect,
+      ...(selected === 'video' ? { source: st.source === 'Reference to video' ? 'reference' : 'image' } : {}) };
+  }
+  if (selected === 'dramaads') {
+    return { ...base, prompt: st.prompt.slice(0, 2000), images: await encodeAll(files().reference),
+      duration: parseInt(st.duration, 10), bgm: st.bgm === true, aspect };
+  }
+  if (selected === 'mv') {
+    const track = files().track[0];
+    return { ...base, prompt: st.prompt.slice(0, 3000), images: await encodeAll(files().reference, 768), track: track.dataUri, aspect,
+      ...(track.seconds ? { audioSeconds: track.seconds } : {}),
+      mvQuality: st.quality === 'High' ? 'high' : 'standard', lipSync: st.lipSync === true, addSubtitle: st.subtitle === true };
+  }
+  if (selected === 'shortplay') {
+    const refs = files().reference || [];
+    const assets = refs.length
+      ? await Promise.all(refs.map(async (r, i) => ({ id: 'c' + (i + 1), type: 'character', name: 'Character ' + (i + 1), image: (await encodeAll([r], 896))[0] })))
+      : undefined;
+    return { ...base, scriptName: st.title.trim().slice(0, 20), scriptContent: st.script, aspect,
+      ...(assets ? { assets } : {}), ...(st.style?.trim() ? { style: st.style.trim().slice(0, 30) } : {}),
+      language: st.language === 'Chinese' ? 'zh' : 'en',
+      ttsSpeed: st.speed === 'Slow' ? 1 : st.speed === 'Fast' ? 1.5 : 1.2,
+      lipsync: st.lipsync !== false, addSubtitle: st.subtitle === true };
+  }
+  return base;
+}
+
+// A short label for "My creations" and the result meta, per tool.
+function displayPrompt(st) {
+  if (selected === 'shortplay') return st.title || 'Narrated drama';
+  return st.prompt || composePrompt() || mode().name;
 }
 
 async function generate() {
@@ -183,16 +283,8 @@ async function generate() {
   $('outputHint').textContent = 'Generating… this can take a minute or two.';
   $('previewStage').innerHTML = '<div class="empty-preview"><div class="film-icon generating"><b>◴</b></div><strong>Generating…</strong><p>Hold tight — your video is being created.</p></div>';
   try {
-    const images = await encodeAll(files().reference);
     const st = state();
-    const request = {
-      requestId: crypto.randomUUID(), threadId: crypto.randomUUID(), mode: selected,
-      prompt: composePrompt().slice(0, 6000) || 'Generate a video.', images,
-      resolution: st.resolution, duration: durationInt(st.duration),
-      audio: selected === 'avatar' ? true : st.audio !== false,
-      aspect: st.ratio && st.ratio !== 'Original' ? st.ratio : undefined,
-      ...(selected === 'video' ? { source: st.source === 'Reference to video' ? 'reference' : 'image' } : {}),
-    };
+    const request = await buildRequest();
     let response = await api('jobs', request);
     let jobId = response.job.id;
     while (response.job.status === 'pending') {
@@ -201,7 +293,7 @@ async function generate() {
     }
     const job = response.job;
     if (job.status === 'complete' && job.output?.video) {
-      lastOutput = { ...job.output, mode: selected, model: mode().model, prompt: st.prompt || composePrompt(),
+      lastOutput = { ...job.output, mode: selected, model: mode().model, prompt: displayPrompt(st),
         resolution: st.resolution, duration: st.duration, ratio: st.ratio, date: new Date().toISOString(), id: jobId };
       rememberCreation(lastOutput);
       renderResult(lastOutput);
@@ -259,6 +351,19 @@ function config(video = true) {
     (video ? '' : dropdown('Aspect ratio', 'ratio', selected === 'edit' ? ['Original', '16:9', '9:16', '1:1'] : ['9:16', '16:9', '1:1'])) +
     '</div>' + (video ? segments('Aspect ratio', 'ratio', ['16:9', '9:16', '1:1', '4:3', '3:4']) : '');
 }
+// An audio-file picker (Music Video). Audio isn't an image, so it gets its own chip without a thumbnail.
+function audioUpload(label, key, description, hint = '') {
+  const item = (files()[key] || [])[0];
+  return field(label, key, '<label class="upload" data-audio="' + key + '"><input id="' + key + '" type="file" accept="audio/*"><span class="upload-body"><span class="upload-icon">♪</span><span class="upload-text"><strong>' + esc(description) +
+    '</strong><small>Choose an audio file or drag and drop</small></span></span></label>' +
+    (item ? '<div class="file-chip audio-chip"><span class="audio-mark">♪</span><span title="' + esc(item.name) + '">' + esc(item.name) + (item.seconds ? ' · ' + item.seconds + 's' : '') +
+      '</span><button type="button" aria-label="Remove" data-remove-audio="' + key + '">×</button></div>' : ''), hint);
+}
+// Resolution + aspect (+ extra) selects for the solution tools, which don't use the video duration set.
+function solutionSelects(aspects, extra = '') {
+  return '<div class="selects">' + dropdown('Resolution', 'resolution', resolutionsFor(selected)) +
+    dropdown('Aspect ratio', 'ratio', aspects) + extra + '</div>';
+}
 
 function renderForm() {
   const m = mode();
@@ -296,6 +401,34 @@ function renderForm() {
       segments('Editing type', 'effect', ['Background', 'Outfit', 'Style', 'Character', 'Object']) +
       area('Editing instructions', 'prompt', 'Describe exactly what you want to replace or transform.') +
       config(false);
+  } else if (selected === 'dramaads') {
+    h = upload('Reference media', 'reference', 'image/png,image/jpeg', 'Upload product or scene images', true) +
+      area('Ad brief', 'prompt', 'Describe the product, the story beats, the hook and the call to action.') +
+      solutionSelects(['16:9', '9:16', '1:1'], dropdown('Duration', 'duration', dramaAdsDurations.map(n => n + ' seconds'))) +
+      check('bgm', 'Add background music');
+  } else if (selected === 'mv') {
+    h = upload('Images', 'reference', 'image/png,image/jpeg', 'Upload 1–7 images (people or scenes)', true) +
+      audioUpload('Audio track', 'track', 'Upload MP3, WAV, AAC or M4A', 'The music video follows this track') +
+      area('Prompt', 'prompt', 'Optional — describe the mood, style or story of the music video.', 'Optional') +
+      solutionSelects(['9:16', '16:9', '1:1'], dropdown('Quality', 'quality', ['Standard', 'High'])) +
+      check('lipSync', 'Lip-sync the first image to the vocals') + check('subtitle', 'Burn in subtitles');
+  } else if (selected === 'shortplay') {
+    h = input('Title', 'title', 'e.g. The Last Letter') +
+      area('Script', 'script', 'Write the narrated drama. Each beat of narration or dialogue becomes a scene.') +
+      upload('Characters', 'reference', 'image/png,image/jpeg', 'Optional reference images for characters', true) +
+      solutionSelects(['9:16', '16:9'],
+        dropdown('Language', 'language', ['English', 'Chinese']) + dropdown('Narration speed', 'speed', ['Slow', 'Normal', 'Fast'])) +
+      input('Visual style', 'style', 'e.g. cinematic, soft lighting') +
+      check('lipsync', 'Lip-sync characters') + check('subtitle', 'Add subtitles');
+  } else if (selected === 'trending') {
+    h = upload('Images', 'reference', 'image/png,image/jpeg', 'Upload 1–7 images', true) +
+      '<p class="helper">Trending Replicate reshoots a reference video with your images. It needs a source-video upload (up to 180s) through a dedicated pipeline we’re finishing — coming to Creative Studio soon.</p>' +
+      area('Prompt', 'prompt', 'Describe how to adapt the trending video.', 'Optional') +
+      solutionSelects(['16:9', '9:16', '1:1']);
+  } else if (selected === 'ecom') {
+    h = '<p class="helper">E-commerce One-Click builds a product video from a store link. Vidu doesn’t offer a public link-import API yet, so this one isn’t self-serve in Creative Studio — coming soon.</p>' +
+      area('Product link or brief', 'prompt', 'Paste your product link or describe the product.', 'Optional') +
+      solutionSelects(['9:16', '16:9', '1:1']);
   }
   $('dynamicFields').innerHTML = h;
   // Disable the whole form while busy or when the tool isn't wired.
@@ -325,6 +458,26 @@ function bindFields() {
     const list = files()[btn.dataset.remove]; const removed = list.splice(Number(btn.dataset.index), 1)[0];
     if (removed) URL.revokeObjectURL(removed.url); renderForm();
   });
+  document.querySelectorAll('.upload[data-audio]').forEach(box => {
+    const key = box.dataset.audio; const inputEl = box.querySelector('input');
+    inputEl.onchange = () => setAudio(key, inputEl.files);
+    box.addEventListener('dragover', e => { e.preventDefault(); box.classList.add('drag'); });
+    box.addEventListener('dragleave', () => box.classList.remove('drag'));
+    box.addEventListener('drop', e => { e.preventDefault(); box.classList.remove('drag'); setAudio(key, e.dataTransfer.files); });
+  });
+  document.querySelectorAll('[data-remove-audio]').forEach(btn => btn.onclick = () => { delete files()[btn.dataset.removeAudio]; renderForm(); });
+}
+
+async function setAudio(key, incoming) {
+  const file = incoming && incoming[0];
+  if (!file) return;
+  if (!/^audio\//.test(file.type)) { toast('Choose an audio file (MP3, WAV, AAC or M4A).'); return; }
+  if (file.size > 3_000_000) { toast('That track is too large. Use a clip under ~3 MB so it fits in one request.'); return; }
+  try {
+    const [dataUri, seconds] = await Promise.all([readDataUri(file), mediaSeconds(file)]);
+    files()[key] = [{ name: file.name, dataUri, seconds }];
+    renderForm();
+  } catch { toast('That audio file could not be read.'); }
 }
 
 function setFiles(key, incoming, multi) {
@@ -427,14 +580,20 @@ $('backToStudio').onclick = () => { selectMode('video'); };
 $('openNav').onclick = openMenu; $('closeNav').onclick = closeMenu; $('scrim').onclick = closeMenu;
 $('closeModal').onclick = closeReview; $('cancelModal').onclick = closeReview;
 $('modalBackdrop').onclick = e => { if (e.target === $('modalBackdrop')) closeReview(); };
+// Theme is shared with the main workspace: the same data-theme attribute and localStorage key, so a
+// user's choice carries across both pages and they read as one product.
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
+  $('theme').textContent = theme === 'dark' ? '☀' : '☾';
+}
 $('theme').onclick = () => {
-  document.body.classList.toggle('dark');
-  try { localStorage.setItem('morphly-studio-theme', document.body.classList.contains('dark') ? 'dark' : 'light'); } catch {}
-  $('theme').textContent = document.body.classList.contains('dark') ? '☀' : '☾';
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  try { localStorage.setItem('morphly-theme-v1', next); } catch {}
 };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('modalBackdrop').hidden) closeReview(); else closeMenu(); } });
 
-try { if (localStorage.getItem('morphly-studio-theme') === 'dark') { document.body.classList.add('dark'); $('theme').textContent = '☀'; } } catch {}
+try { applyTheme(localStorage.getItem('morphly-theme-v1') || 'light'); } catch { applyTheme('light'); }
 selected = 'video';
 renderTools(); renderNav(); renderForm();
 loadSession();

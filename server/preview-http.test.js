@@ -53,6 +53,44 @@ test('validateRun rejects malformed Creative Studio video requests', () => {
   assert.equal(ad.mode, 'ads');
 });
 
+test('validateRun accepts the Vidu solution tools and normalizes their fields', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40);
+  const audio = 'data:audio/mpeg;base64,' + 'A'.repeat(60);
+  const id = () => ({ requestId: randomUUID(), threadId: randomUUID() });
+
+  // Short Drama Ads: images + brief + a duration from its own set + optional background music.
+  const dramaads = validateRun({ ...id(), mode: 'dramaads', prompt: 'Launch our sneaker', images: [image], resolution: '1080p', duration: 20, bgm: true });
+  assert.equal(dramaads.mode, 'dramaads');
+  assert.equal(dramaads.duration, 20);
+  assert.equal(dramaads.bgm, true);
+  assert.deepEqual(dramaads.images, [image]);
+  assert.throws(() => validateRun({ ...id(), mode: 'dramaads', prompt: 'x', images: [image], resolution: '1080p', duration: 17 }), /duration/);
+
+  // Music Video: prompt optional, audio track required, length carried through.
+  const mv = validateRun({ ...id(), mode: 'mv', images: [image], track: audio, resolution: '1080p', audioSeconds: 42, mvQuality: 'high', lipSync: true });
+  assert.equal(mv.mode, 'mv');
+  assert.equal(mv.track, audio);
+  assert.equal(mv.audioSeconds, 42);
+  assert.equal(mv.mvQuality, 'high');
+  assert.equal(mv.lipSync, true);
+  assert.equal(mv.prompt, 'Music Video'); // falls back to the tool name when no prompt is given
+  assert.throws(() => validateRun({ ...id(), mode: 'mv', images: [image], track: 'not-audio', resolution: '1080p' }), /audio track/);
+
+  // Short Play (narrated drama): title + script, optional character assets.
+  const play = validateRun({ ...id(), mode: 'shortplay', scriptName: 'The Last Letter', scriptContent: 'Scene one. Scene two.',
+    assets: [{ id: 'c1', type: 'character', name: 'Mara', image }], resolution: '1080p', language: 'en', ttsSpeed: 1.2 });
+  assert.equal(play.mode, 'shortplay');
+  assert.equal(play.scriptName, 'The Last Letter');
+  assert.equal(play.prompt, 'The Last Letter');
+  assert.equal(play.assets[0].name, 'Mara');
+  assert.equal(play.language, 'en');
+  assert.throws(() => validateRun({ ...id(), mode: 'shortplay', scriptName: '', scriptContent: 'x', resolution: '1080p' }), /title of up to 20/);
+  assert.throws(() => validateRun({ ...id(), mode: 'shortplay', scriptName: 'T', scriptContent: '', resolution: '1080p' }), /script of up to/);
+
+  // Trending Replicate is gated until the upload pipeline ships.
+  assert.throws(() => validateRun({ ...id(), mode: 'trending', images: [image], resolution: '1080p' }), /isn’t available yet/);
+});
+
 test('the Vercel guest preview only invokes the demo and sets credit amounts on the server', async () => {
   const status = await handle(new Request(origin + '/api/session'));
   assert.equal((await status.json()).authAvailable, false);

@@ -64,16 +64,124 @@ export async function requestJson(request, limit = 61440) {
 // Vercel accepts request bodies up to 4.5 MB.
 export const imageRequestLimit = 4_200_000;
 const imageData = /^data:image\/(?:jpeg;base64,\/9j\/|png;base64,iVBORw0KGgo)[A-Za-z0-9+/]+={0,2}$/;
+const audioData = /^data:audio\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/;
+// Short Drama Ads accepts 4-15s, plus 20, 25 and 30 (https://platform.vidu.com/docs).
+const dramaAdsDurations = new Set([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 25, 30]);
+
+// A list of 1..max base64 image data URIs, each within the per-image cap.
+function validImages(list, max) {
+  return Array.isArray(list) && list.length >= 1 && list.length <= max &&
+    list.every(image => typeof image === 'string' && image.length <= 1_400_000 && imageData.test(image));
+}
+
+function studioImagesMessage(studio) {
+  return studio.maxImages === 1 ? 'Attach one JPEG or PNG image.' : 'Attach 1 to ' + studio.maxImages + ' JPEG or PNG images.';
+}
+
+// Validate a Creative Studio run and return its normalised fields (without requestId/threadId).
+// Each tool has its own body shape; `prompt` and `images` in the result, when present, are lifted
+// into the run by validateRun. Throws PreviewError on anything malformed.
+function validateStudio(studio, body, prompt) {
+  if (!studio.wired) throw new PreviewError(400, studio.name + ' isn’t available yet.');
+  const api = studio.api;
+  const aspect = () => {
+    if (body.aspect !== undefined && (typeof body.aspect !== 'string' || !videoAspects.includes(body.aspect))) {
+      throw new PreviewError(400, 'Choose a supported aspect ratio.');
+    }
+    return body.aspect !== undefined ? { aspect: body.aspect } : {};
+  };
+  const resolution = () => {
+    if (typeof body.resolution !== 'string' || !studio.resolutions.includes(body.resolution)) {
+      throw new PreviewError(400, 'Choose a supported resolution.');
+    }
+    return body.resolution;
+  };
+  const seed = () => {
+    if (body.seed !== undefined && (!Number.isInteger(body.seed) || body.seed < 0 || body.seed > 2_147_483_647)) {
+      throw new PreviewError(400, 'The seed must be a whole number.');
+    }
+    return body.seed !== undefined ? { seed: body.seed } : {};
+  };
+
+  if (api === 'video' || api === 'reference2video') {
+    if (!validImages(body.images, studio.maxImages)) throw new PreviewError(400, studioImagesMessage(studio));
+    const source = studio.id === 'video' ? (body.source === 'reference' ? 'reference' : 'image') : undefined;
+    if (source === 'image' && body.images.length !== 1) throw new PreviewError(400, 'Image to video takes exactly one image.');
+    if (!Number.isInteger(body.duration) || !videoDurations.includes(body.duration)) throw new PreviewError(400, 'Choose a supported duration.');
+    if (body.audio !== undefined && typeof body.audio !== 'boolean') throw new PreviewError(400, 'The audio setting must be on or off.');
+    return { images: body.images, resolution: resolution(), duration: body.duration, audio: body.audio !== false,
+      ...(source && { source }), ...aspect(), ...seed() };
+  }
+  if (api === 'dramaads') {
+    if (!validImages(body.images, studio.maxImages)) throw new PreviewError(400, studioImagesMessage(studio));
+    if (!Number.isInteger(body.duration) || !dramaAdsDurations.has(body.duration)) throw new PreviewError(400, 'Choose a supported duration.');
+    if (body.bgm !== undefined && typeof body.bgm !== 'boolean') throw new PreviewError(400, 'The music setting must be on or off.');
+    return { prompt, images: body.images, resolution: resolution(), duration: body.duration, bgm: body.bgm === true, ...aspect(), ...seed() };
+  }
+  if (api === 'mv') {
+    if (!validImages(body.images, studio.maxImages)) throw new PreviewError(400, studioImagesMessage(studio));
+    if (typeof body.track !== 'string' || !audioData.test(body.track) || body.track.length > imageRequestLimit) {
+      throw new PreviewError(400, 'Attach an audio track (MP3, WAV, AAC or M4A).');
+    }
+    if (body.images.reduce((n, i) => n + i.length, 0) + body.track.length > imageRequestLimit) {
+      throw new PreviewError(413, 'The images and audio are too large together. Use fewer images or a shorter clip.');
+    }
+    if (body.audioSeconds !== undefined && (!Number.isInteger(body.audioSeconds) || body.audioSeconds < 1 || body.audioSeconds > 100000)) {
+      throw new PreviewError(400, 'The audio length is invalid.');
+    }
+    if (body.mvQuality !== undefined && !['high', 'standard'].includes(body.mvQuality)) throw new PreviewError(400, 'Choose a supported quality.');
+    if (body.language !== undefined && (typeof body.language !== 'string' || body.language.length > 8)) throw new PreviewError(400, 'Choose a supported language.');
+    return { prompt, images: body.images, track: body.track, resolution: resolution(),
+      ...aspect(), ...(body.audioSeconds !== undefined && { audioSeconds: body.audioSeconds }),
+      ...(body.mvQuality !== undefined && { mvQuality: body.mvQuality }),
+      lipSync: body.lipSync === true, addSubtitle: body.addSubtitle === true,
+      ...(body.language !== undefined && { language: body.language }) };
+  }
+  if (api === 'narrated') {
+    if (typeof body.scriptName !== 'string' || !body.scriptName.trim() || body.scriptName.length > 20 || /[\x00-\x1f]/.test(body.scriptName)) {
+      throw new PreviewError(400, 'Enter a title of up to 20 characters.');
+    }
+    const script = typeof body.scriptContent === 'string' ? body.scriptContent.replaceAll('\0', '') : '';
+    if (!script.trim() || Buffer.byteLength(script) > 120000) throw new PreviewError(400, 'Enter a script of up to 120 KB.');
+    let assets;
+    if (body.assets !== undefined) {
+      if (!Array.isArray(body.assets) || body.assets.length > studio.maxImages) throw new PreviewError(400, 'Add up to ' + studio.maxImages + ' characters or scenes.');
+      let bytes = 0;
+      assets = body.assets.map(asset => {
+        if (!asset || typeof asset.name !== 'string' || !asset.name.trim() || asset.name.length > 30 ||
+            !['character', 'scene', 'tool'].includes(asset.type)) throw new PreviewError(400, 'Give each character a name and type.');
+        if (asset.image !== undefined && (typeof asset.image !== 'string' || asset.image.length > 1_400_000 || !imageData.test(asset.image))) {
+          throw new PreviewError(400, 'Each character image must be a JPEG or PNG.');
+        }
+        if (typeof asset.image === 'string') bytes += asset.image.length;
+        return { id: String(asset.id ?? '').slice(0, 8) || undefined, type: asset.type, name: asset.name.trim(),
+          ...(typeof asset.image === 'string' ? { image: asset.image } : {}) };
+      });
+      if (bytes > imageRequestLimit) throw new PreviewError(413, 'The character images are too large together.');
+    }
+    if (body.style !== undefined && (typeof body.style !== 'string' || body.style.length > 30)) throw new PreviewError(400, 'The style must be 30 characters or fewer.');
+    if (body.language !== undefined && !['zh', 'en'].includes(body.language)) throw new PreviewError(400, 'Choose a supported language.');
+    if (body.ttsSpeed !== undefined && (typeof body.ttsSpeed !== 'number' || body.ttsSpeed < 1 || body.ttsSpeed > 1.5)) throw new PreviewError(400, 'The narration speed is invalid.');
+    return { prompt: body.scriptName.trim(), scriptName: body.scriptName.trim(), scriptContent: script.trim(),
+      ...(assets && { assets }), resolution: resolution(), ...aspect(),
+      ...(body.style !== undefined && { style: body.style }), ...(body.language !== undefined && { language: body.language }),
+      ...(body.ttsSpeed !== undefined && { ttsSpeed: body.ttsSpeed }),
+      lipsync: body.lipsync !== false, addSubtitle: body.addSubtitle === true };
+  }
+  throw new PreviewError(400, studio.name + ' isn’t available yet.');
+}
 
 export function validateRun(body) {
   const prompt = typeof body?.prompt === 'string' ? body.prompt.replaceAll('\0', '').trim() : '';
-  // A run's mode is either a Creative Studio tool (video/ads/drama/avatar/edit) or a regular
-  // workspace mode that has a model.
+  const studio = body && typeof body.mode === 'string' ? studioTool(body.mode) : null;
+  // Narrated drama uses a title + script; MV and trending take an optional prompt. Every other
+  // mode requires a prompt.
+  const promptOptional = studio && ['mv', 'narrated', 'trending'].includes(studio.api);
   if (!body || typeof body.mode !== 'string' ||
-      (!studioTool(body.mode) && (!Object.hasOwn(modes, body.mode) || !modes[body.mode].model)) ||
+      (!studio && (!Object.hasOwn(modes, body.mode) || !modes[body.mode].model)) ||
       typeof body.requestId !== 'string' || !uuid.test(body.requestId) ||
       typeof body.threadId !== 'string' || !uuid.test(body.threadId) ||
-      !prompt || body.prompt.length > 6000 ||
+      (typeof body.prompt === 'string' && body.prompt.length > 6000) || (!promptOptional && !prompt) ||
       (body.quality !== undefined && (typeof body.quality !== 'string' || body.quality.length > 20))) {
     throw new PreviewError(400, 'Choose a mode and enter a prompt of up to 6,000 characters.');
   }
@@ -87,50 +195,21 @@ export function validateRun(body) {
       typeof attachment.text !== 'string' || Buffer.byteLength(attachment.text) > 20000)) {
     throw new PreviewError(400, 'Attach one text file of up to 20 KB.');
   }
-  const studio = studioTool(body.mode);
   const images = body.images;
+  let studioFields, runImages, finalPrompt = prompt;
   if (images !== undefined && !studio) {
     if (!Array.isArray(images) || images.length < 1 || images.length > 3 ||
         images.some(image => typeof image !== 'string' || image.length > 1_400_000 || !imageData.test(image))) {
       throw new PreviewError(400, 'Attach up to three JPEG or PNG images.');
     }
+    runImages = images;
   }
-  let video;
   if (studio) {
-    // Creative Studio run. Video Edit (studio.wired === false) uses Vidu S3 real-time streaming,
-    // which the async reserve/dispatch/settle job model can't drive, so it is rejected here.
-    if (!studio.wired) throw new PreviewError(400, studio.name + ' isn’t available yet.');
-    if (!Array.isArray(images) || images.length < 1 || images.length > studio.maxImages ||
-        images.some(image => typeof image !== 'string' || image.length > 1_400_000 || !imageData.test(image))) {
-      throw new PreviewError(400, studio.maxImages === 1
-        ? 'Attach one JPEG or PNG image.'
-        : 'Attach 1 to ' + studio.maxImages + ' JPEG or PNG images.');
-    }
-    const source = body.mode === 'video' ? (body.source === 'reference' ? 'reference' : 'image') : undefined;
-    if (source === 'image' && images.length !== 1) {
-      throw new PreviewError(400, 'Image to video takes exactly one image.');
-    }
-    if (typeof body.resolution !== 'string' || !studio.resolutions.includes(body.resolution)) {
-      throw new PreviewError(400, 'Choose a supported resolution.');
-    }
-    if (!Number.isInteger(body.duration) || !videoDurations.includes(body.duration)) {
-      throw new PreviewError(400, 'Choose a supported duration.');
-    }
-    if (body.audio !== undefined && typeof body.audio !== 'boolean') {
-      throw new PreviewError(400, 'The audio setting must be on or off.');
-    }
-    if (body.aspect !== undefined && (typeof body.aspect !== 'string' || !videoAspects.includes(body.aspect))) {
-      throw new PreviewError(400, 'Choose a supported aspect ratio.');
-    }
-    if (body.seed !== undefined && (!Number.isInteger(body.seed) || body.seed < 0 || body.seed > 2_147_483_647)) {
-      throw new PreviewError(400, 'The seed must be a whole number.');
-    }
-    video = {
-      resolution: body.resolution, duration: body.duration, audio: body.audio !== false,
-      ...(source && { source }),
-      ...(body.aspect !== undefined && { aspect: body.aspect }),
-      ...(body.seed !== undefined && { seed: body.seed }),
-    };
+    studioFields = validateStudio(studio, body, prompt);
+    if (studioFields.images) { runImages = studioFields.images; delete studioFields.images; }
+    if ('prompt' in studioFields) { if (studioFields.prompt) finalPrompt = studioFields.prompt; delete studioFields.prompt; }
+    // Solution tools may carry no prompt; use the tool name so the run always has a thread title.
+    if (!finalPrompt) finalPrompt = studio.name;
   }
   const edit = body.edit;
   if (edit !== undefined && (body.mode !== 'build' || !edit || !editTypes.includes(edit.type) ||
@@ -141,12 +220,12 @@ export function validateRun(body) {
     throw new PreviewError(400, 'Choose a part of the website to change.');
   }
   return {
-    requestId: body.requestId, threadId: body.threadId, mode: body.mode, prompt,
+    requestId: body.requestId, threadId: body.threadId, mode: body.mode, prompt: finalPrompt,
     attachment: attachment ? { name: attachment.name, text: attachment.text } : null,
     ...(body.researchProfile !== undefined && { researchProfile: body.researchProfile }),
     ...(body.quality !== undefined ? { quality: body.quality } : {}),
-    ...(images && { images }),
-    ...(video && video),
+    ...(runImages && { images: runImages }),
+    ...(studioFields || {}),
     ...(edit && { edit: { section: edit.section, type: edit.type, item: edit.item, piece: edit.piece, label: edit.label } }),
   };
 }

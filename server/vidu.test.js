@@ -100,3 +100,65 @@ test('helpers clamp inputs and read a creations result', () => {
   assert.equal(viduCredits({ credits: -1 }), null);
   assert.equal(viduCredits({}), null);
 });
+
+test('submitMv posts images + audio to the MV endpoint and returns the task id', async () => {
+  const { transport, calls } = stubTransport({ body: { task_id: 'mv_task_01' } });
+  const vidu = createVidu({ key: 'k', transport });
+  const id = await vidu.submitMv({
+    images: ['data:image/jpeg;base64,/9j/'], audio: 'data:audio/mpeg;base64,SUQ=', prompt: ' upbeat ',
+    quality: 'high', aspect: '9:16', resolution: '1080p', lipSync: true, addSubtitle: true, language: 'en',
+  });
+  assert.equal(id, 'mv_task_01');
+  assert.equal(calls[0].url, 'https://api.vidu.com/ent/v2/one-click/mv');
+  assert.deepEqual(calls[0].body.images, ['data:image/jpeg;base64,/9j/']);
+  assert.equal(calls[0].body.audio_url, 'data:audio/mpeg;base64,SUQ=');
+  assert.equal(calls[0].body.quality, 'high');
+  assert.equal(calls[0].body.resolution, '1080p');
+  assert.equal(calls[0].body.lip_sync, true);
+  assert.equal(calls[0].body.add_subtitle, true);
+  assert.equal(calls[0].body.prompt, 'upbeat');
+  await assert.rejects(() => vidu.submitMv({ images: [], audio: 'data:audio/mpeg;base64,x' }), /images are required/);
+  await assert.rejects(() => vidu.submitMv({ images: ['data:image/jpeg;base64,x'], audio: '' }), /audio track is required/);
+});
+
+test('submitDramaAds posts to the template endpoint with a clamped duration', async () => {
+  const { transport, calls } = stubTransport({ body: { task_id: 'ad_task_01' } });
+  const vidu = createVidu({ key: 'k', transport });
+  const id = await vidu.submitDramaAds({ duration: 99, prompt: 'Sell it', images: ['data:image/png;base64,iVB'], aspect: '16:9', resolution: '1080p', bgm: true });
+  assert.equal(id, 'ad_task_01');
+  assert.equal(calls[0].url, 'https://api.vidu.com/ent/v2/template');
+  assert.equal(calls[0].body.template, 'short_drama_ads');
+  assert.equal(calls[0].body.duration, 30);
+  assert.equal(calls[0].body.resolution, '1080p');
+  assert.equal(calls[0].body.bgm, true);
+});
+
+test('submitNarrated posts to the v1 explain-comic endpoint and maps assets to image_uri', async () => {
+  const { transport, calls } = stubTransport({ body: { id: 'np_task_01' } });
+  const vidu = createVidu({ key: 'k', transport });
+  const id = await vidu.submitNarrated({
+    scriptName: 'The Last Letter', scriptContent: 'Scene one. Scene two.',
+    assets: [{ id: 'c1', type: 'character', name: 'Mara', image: 'data:image/jpeg;base64,/9j/' }],
+    resolution: '1080p', aspect: '9:16', style: 'cinematic', language: 'en', ttsSpeed: 1.2, lipsync: true, addSubtitle: false,
+  });
+  assert.equal(id, 'np_task_01');
+  assert.equal(calls[0].url, 'https://api.vidu.com/ent/v1/explain-comic/tasks');
+  assert.equal(calls[0].body.script_name, 'The Last Letter');
+  assert.equal(calls[0].body.language, 'en');
+  assert.equal(calls[0].body.assets[0].image_uri, 'data:image/jpeg;base64,/9j/');
+  assert.equal(calls[0].body.assets[0].name, 'Mara');
+  assert.equal(calls[0].body.enable_lipsync, true);
+  assert.equal(calls[0].body.tts_speed, 1.2);
+  await assert.rejects(() => vidu.submitNarrated({ scriptName: '', scriptContent: 'x' }), /title is required/);
+  await assert.rejects(() => vidu.submitNarrated({ scriptName: 'T', scriptContent: '' }), /script is required/);
+});
+
+test('submitTrending requires a source video and one to seven images', async () => {
+  const { transport, calls } = stubTransport({ body: { task_id: 'tr_task_01' } });
+  const vidu = createVidu({ key: 'k', transport });
+  const id = await vidu.submitTrending({ video: 'https://v/clip.mp4', images: ['data:image/png;base64,iVB'], aspect: '16:9', resolution: '720p' });
+  assert.equal(id, 'tr_task_01');
+  assert.equal(calls[0].url, 'https://api.vidu.com/ent/v2/trending-replicate');
+  assert.equal(calls[0].body.video_url, 'https://v/clip.mp4');
+  await assert.rejects(() => vidu.submitTrending({ video: '', images: ['data:image/png;base64,x'] }), /source video is required/);
+});

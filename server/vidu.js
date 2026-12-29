@@ -8,6 +8,14 @@ const resolutions = new Set(['540p', '720p', '1080p', '2K', '4K']);
 const aspectRatios = new Set(['16:9', '9:16', '1:1', '4:3', '3:4']);
 const endpoints = new Set(['img2video', 'reference2video']);
 const terminalStates = new Set(['success', 'failed']);
+const mvQualities = new Set(['high', 'standard']);
+const dramaAdsTemplates = new Set(['short_drama_ads', 'short_drama_ads_fast', 'short_drama_ads_turbo', 'short_drama_ads_turbo_fast']);
+const narratedAssetTypes = new Set(['character', 'scene', 'tool']);
+
+// Resolution pinned to a solution tool's supported set (most solutions don't offer 2K/4K).
+function solutionResolution(value, allowed = ['540p', '720p', '1080p']) {
+  return allowed.includes(value) ? value : allowed.includes('720p') ? '720p' : allowed[0];
+}
 
 // Vidu model id per Morphly Creative Studio tool. Every Creative Studio video tool runs on the
 // same viduq4-preview model; the tools differ in which endpoint and prompt framing they use
@@ -59,8 +67,10 @@ export function viduCredits(result) {
 
 export function createVidu({ key, transport = fetch, base = 'https://api.vidu.com/ent/v2' }) {
   if (!key || typeof key !== 'string' || key.length > 400) throw new Error('Invalid Vidu configuration.');
-  async function vidu(path, body, timeout = 15000) {
-    const response = await transport(base + path, {
+  // Host origin (…/ent/v2 → …), used for the few endpoints that live under /ent/v1.
+  const origin = base.replace(/\/ent\/v\d+\/?$/, '');
+  async function call(url, body, timeout = 15000) {
+    const response = await transport(url, {
       method: body ? 'POST' : 'GET',
       headers: { Authorization: 'Token ' + key, 'Content-Type': 'application/json' },
       body: body && JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(timeout),
@@ -79,6 +89,15 @@ export function createVidu({ key, transport = fetch, base = 'https://api.vidu.co
     }
     return response.json();
   }
+  // POST a create call under /ent/v2 (or, with v1=true, under /ent/v1) and return the new task id.
+  async function create(path, body, { timeout = 30000, v1 = false } = {}) {
+    const result = await call((v1 ? origin + '/ent/v1' : base) + path, body, timeout);
+    const id = result?.task_id ?? result?.id;
+    if (!taskId.test(id || '')) throw new Error('Vidu did not return a task ID.');
+    return id;
+  }
+  const vidu = (path, body, timeout = 15000) => call(base + path, body, timeout);
+  const images = value => (Array.isArray(value) ? value : [value]).filter(v => typeof v === 'string' && v);
   return {
     // Stored in runs.endpoint_id so the gateway knows a run is a Vidu task when it polls.
     endpoint: 'vidu',
@@ -87,14 +106,14 @@ export function createVidu({ key, transport = fetch, base = 'https://api.vidu.co
     //   endpoint 'img2video'       — animate exactly one start image (Creative Studio "Video").
     //   endpoint 'reference2video' — reference 1-15 subject/scene images, with an aspect ratio
     //                                (Ads, Drama, Avatar, and Video's reference mode).
-    async submit({ endpoint = 'img2video', model = viduModels.video, image, images, prompt, duration, resolution, aspect, audio = true, seed = 0 }) {
+    async submit({ endpoint = 'img2video', model = viduModels.video, image, images: imageList, prompt, duration, resolution, aspect, audio = true, seed = 0 }) {
       const path = endpoints.has(endpoint) ? endpoint : 'img2video';
-      const list = (Array.isArray(images) ? images : [image]).filter(v => typeof v === 'string' && v);
+      const list = images(Array.isArray(imageList) ? imageList : image);
       if (!list.length) throw new Error('At least one image is required.');
       if (path === 'img2video' && list.length !== 1) throw new Error('Image to video accepts exactly one image.');
       if (path === 'reference2video' && list.length > 15) throw new Error('Reference to video accepts at most 15 images.');
       const hasPrompt = typeof prompt === 'string' && prompt.trim().length > 0;
-      const result = await vidu('/' + path, {
+      return create('/' + path, {
         model,
         images: list,
         ...(hasPrompt ? { prompt: prompt.trim().slice(0, 20000), is_rec: false } : { is_rec: true }),
@@ -103,9 +122,78 @@ export function createVidu({ key, transport = fetch, base = 'https://api.vidu.co
         ...(path === 'reference2video' ? { aspect_ratio: viduAspect(aspect) } : {}),
         audio: audio !== false,
         seed: Number.isInteger(seed) ? seed : 0,
-      }, 30000);
-      if (!taskId.test(result.task_id || '')) throw new Error('Vidu did not return a task ID.');
-      return result.task_id;
+      });
+    },
+    // One-click AI-MV (V1): POST /ent/v2/one-click/mv — images + an audio track → a music video.
+    // audio is a base64 data URI or a public URL; the gateway caps the request body size.
+    async submitMv({ images: imageList, audio, prompt, style, quality, aspect, resolution, lipSync, addSubtitle, language }) {
+      const list = images(imageList);
+      if (list.length < 1 || list.length > 7) throw new Error('One to seven images are required.');
+      if (typeof audio !== 'string' || !audio) throw new Error('An audio track is required.');
+      return create('/one-click/mv', {
+        images: list, audio_url: audio,
+        ...(typeof prompt === 'string' && prompt.trim() ? { prompt: prompt.trim().slice(0, 3000) } : {}),
+        ...(typeof style === 'string' && style.trim() ? { style: style.trim().slice(0, 100) } : {}),
+        quality: mvQualities.has(quality) ? quality : 'standard',
+        aspect_ratio: viduAspect(aspect),
+        resolution: solutionResolution(resolution),
+        lip_sync: lipSync === true,
+        add_subtitle: addSubtitle === true,
+        ...(typeof language === 'string' && language ? { language: language.slice(0, 8) } : {}),
+      }, { timeout: 45000 });
+    },
+    // Short Drama Ads: POST /ent/v2/template — a story-driven ad from product images + a brief.
+    async submitDramaAds({ template, duration, prompt, images: imageList, aspect, resolution, bgm, seed }) {
+      const list = images(imageList);
+      return create('/template', {
+        template: dramaAdsTemplates.has(template) ? template : 'short_drama_ads',
+        duration: Math.min(30, Math.max(4, Math.round(Number(duration)) || 15)),
+        prompt: (typeof prompt === 'string' ? prompt.trim() : '').slice(0, 2000) || 'A short ad.',
+        ...(list.length ? { images: list } : {}),
+        aspect_ratio: viduAspect(aspect),
+        resolution: solutionResolution(resolution, ['720p', '1080p']),
+        bgm: bgm === true,
+        seed: Number.isInteger(seed) ? seed : 0,
+      }, { timeout: 45000 });
+    },
+    // One-click Narrated Drama: POST /ent/v1/explain-comic/tasks — a multi-shot drama from a
+    // title, a script and optional character/scene assets. Output can run to several minutes.
+    async submitNarrated({ scriptName, scriptContent, assets, resolution, aspect, style, language, ttsSpeed, lipsync, addSubtitle, bgm }) {
+      if (typeof scriptName !== 'string' || !scriptName.trim()) throw new Error('A title is required.');
+      if (typeof scriptContent !== 'string' || !scriptContent.trim()) throw new Error('A script is required.');
+      const list = (Array.isArray(assets) ? assets : []).slice(0, 14).map((asset, index) => ({
+        id: String(asset?.id ?? index + 1).slice(0, 8),
+        type: narratedAssetTypes.has(asset?.type) ? asset.type : 'character',
+        name: String(asset?.name || 'Asset ' + (index + 1)).slice(0, 30),
+        ...(typeof asset?.image === 'string' && asset.image ? { image_uri: asset.image } : {}),
+      }));
+      return create('/explain-comic/tasks', {
+        script_name: scriptName.trim().slice(0, 20),
+        script_content: scriptContent.trim().slice(0, 60000),
+        ...(list.length ? { assets: list } : {}),
+        resolution: solutionResolution(resolution, ['720p', '1080p']),
+        aspect_ratio: viduAspect(aspect),
+        ...(typeof style === 'string' && style.trim() ? { style: style.trim().slice(0, 30) } : {}),
+        language: language === 'en' ? 'en' : 'zh',
+        ...(Number.isFinite(Number(ttsSpeed)) ? { tts_speed: Math.min(1.5, Math.max(1, Number(ttsSpeed))) } : {}),
+        enable_lipsync: lipsync !== false,
+        add_subtitle: addSubtitle === true,
+        ...(typeof bgm === 'string' && bgm ? { comic_bgm: bgm } : {}),
+      }, { timeout: 45000, v1: true });
+    },
+    // One-click Trending Replicate: POST /ent/v2/trending-replicate — re-create a source video with
+    // your product/character images. video is a public URL (uploaded out-of-band; too big for base64).
+    async submitTrending({ video, images: imageList, prompt, aspect, resolution, removeAudio }) {
+      if (typeof video !== 'string' || !video) throw new Error('A source video is required.');
+      const list = images(imageList);
+      if (list.length < 1 || list.length > 7) throw new Error('One to seven images are required.');
+      return create('/trending-replicate', {
+        video_url: video, images: list,
+        ...(typeof prompt === 'string' && prompt.trim() ? { prompt: prompt.trim().slice(0, 2000) } : {}),
+        aspect_ratio: viduAspect(aspect),
+        resolution: solutionResolution(resolution),
+        remove_audio: removeAudio === true,
+      }, { timeout: 45000 });
     },
     // Poll a task's creations (status + consumed credits + result URLs when finished).
     status(id) {

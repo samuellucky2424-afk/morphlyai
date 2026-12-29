@@ -240,16 +240,18 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return account || null;
   }
 
-  // Slide a valid session forward and hand back a fresh cookie so active users are not signed out.
+  // Re-issue the cookie so an active user's session cookie never lapses before the 30-day
+  // window set at login. The session row keeps the expiry written by startSession; we do not
+  // UPDATE it here because service_role is granted only select/insert/delete on this table,
+  // and an UPDATE would be rejected and surface as a 500 on every signed-in /api/session load.
   async function refreshSession(request) {
     const token = sessionToken(request);
     if (!tokenPattern.test(token || '')) return null;
-    await database(sql => sql`
-      update morphly_workspace.preview_sessions
-      set expires_at = now() + (${sessionSeconds} * interval '1 second')
+    const [valid] = await database(sql => sql`
+      select 1 from morphly_workspace.preview_sessions
       where token_hash = ${toHash(token)} and expires_at > now()
     `);
-    return sessionCookie(token, sessionSeconds);
+    return valid ? sessionCookie(token, sessionSeconds) : null;
   }
 
   async function rateLimit(request, scope, email, maximum = 12, seconds = 300) {

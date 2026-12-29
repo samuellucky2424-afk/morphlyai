@@ -4,7 +4,6 @@ export const modes = {
   build: { label: 'Build', icon: 'build', placeholder: 'Describe the site you want', reserve: 52, charge: 40, model: 'Morphly Build' },
   code: { label: 'Code', icon: 'code', placeholder: 'Describe what to write, run or fix', reserve: 78, charge: 60, model: 'Morphly Code', limited: true },
   research: { label: 'Web Research', short: 'Research', icon: 'globe', placeholder: 'What would you like to research?', reserve: 30, charge: 18, model: 'Morphly Research' },
-  video: { label: 'Creative Studio', short: 'Studio', icon: 'video', placeholder: 'Describe how your image should move', reserve: 476, charge: 67, model: 'Morphly Video', studio: true },
   templates: { label: 'Templates', icon: 'templates' },
 };
 

@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
-import { videoResolutions, videoDurations } from '../public/studio-pricing.js';
+import { videoDurations, videoAspects } from '../public/studio-pricing.js';
+import { studioTool } from '../public/studio-tools.js';
 import { codeToolPath } from './code-tools.js';
 import { searchBrave } from './inference.js';
 
@@ -66,7 +67,10 @@ const imageData = /^data:image\/(?:jpeg;base64,\/9j\/|png;base64,iVBORw0KGgo)[A-
 
 export function validateRun(body) {
   const prompt = typeof body?.prompt === 'string' ? body.prompt.replaceAll('\0', '').trim() : '';
-  if (!body || typeof body.mode !== 'string' || !Object.hasOwn(modes, body.mode) || !modes[body.mode].model ||
+  // A run's mode is either a Creative Studio tool (video/ads/drama/avatar/edit) or a regular
+  // workspace mode that has a model.
+  if (!body || typeof body.mode !== 'string' ||
+      (!studioTool(body.mode) && (!Object.hasOwn(modes, body.mode) || !modes[body.mode].model)) ||
       typeof body.requestId !== 'string' || !uuid.test(body.requestId) ||
       typeof body.threadId !== 'string' || !uuid.test(body.threadId) ||
       !prompt || body.prompt.length > 6000 ||
@@ -83,32 +87,50 @@ export function validateRun(body) {
       typeof attachment.text !== 'string' || Buffer.byteLength(attachment.text) > 20000)) {
     throw new PreviewError(400, 'Attach one text file of up to 20 KB.');
   }
+  const studio = studioTool(body.mode);
   const images = body.images;
-  if (images !== undefined) {
+  if (images !== undefined && !studio) {
     if (!Array.isArray(images) || images.length < 1 || images.length > 3 ||
         images.some(image => typeof image !== 'string' || image.length > 1_400_000 || !imageData.test(image))) {
       throw new PreviewError(400, 'Attach up to three JPEG or PNG images.');
     }
   }
   let video;
-  if (body.mode === 'video') {
-    if (!Array.isArray(images) || images.length !== 1) {
-      throw new PreviewError(400, 'Attach one image to animate.');
+  if (studio) {
+    // Creative Studio run. Video Edit (studio.wired === false) uses Vidu S3 real-time streaming,
+    // which the async reserve/dispatch/settle job model can't drive, so it is rejected here.
+    if (!studio.wired) throw new PreviewError(400, studio.name + ' isn’t available yet.');
+    if (!Array.isArray(images) || images.length < 1 || images.length > studio.maxImages ||
+        images.some(image => typeof image !== 'string' || image.length > 1_400_000 || !imageData.test(image))) {
+      throw new PreviewError(400, studio.maxImages === 1
+        ? 'Attach one JPEG or PNG image.'
+        : 'Attach 1 to ' + studio.maxImages + ' JPEG or PNG images.');
     }
-    if (typeof body.resolution !== 'string' || !videoResolutions.includes(body.resolution)) {
-      throw new PreviewError(400, 'Choose a supported video resolution.');
+    const source = body.mode === 'video' ? (body.source === 'reference' ? 'reference' : 'image') : undefined;
+    if (source === 'image' && images.length !== 1) {
+      throw new PreviewError(400, 'Image to video takes exactly one image.');
+    }
+    if (typeof body.resolution !== 'string' || !studio.resolutions.includes(body.resolution)) {
+      throw new PreviewError(400, 'Choose a supported resolution.');
     }
     if (!Number.isInteger(body.duration) || !videoDurations.includes(body.duration)) {
-      throw new PreviewError(400, 'Choose a supported video duration.');
+      throw new PreviewError(400, 'Choose a supported duration.');
     }
     if (body.audio !== undefined && typeof body.audio !== 'boolean') {
       throw new PreviewError(400, 'The audio setting must be on or off.');
     }
+    if (body.aspect !== undefined && (typeof body.aspect !== 'string' || !videoAspects.includes(body.aspect))) {
+      throw new PreviewError(400, 'Choose a supported aspect ratio.');
+    }
     if (body.seed !== undefined && (!Number.isInteger(body.seed) || body.seed < 0 || body.seed > 2_147_483_647)) {
       throw new PreviewError(400, 'The seed must be a whole number.');
     }
-    video = { resolution: body.resolution, duration: body.duration,
-      audio: body.audio !== false, ...(body.seed !== undefined && { seed: body.seed }) };
+    video = {
+      resolution: body.resolution, duration: body.duration, audio: body.audio !== false,
+      ...(source && { source }),
+      ...(body.aspect !== undefined && { aspect: body.aspect }),
+      ...(body.seed !== undefined && { seed: body.seed }),
+    };
   }
   const edit = body.edit;
   if (edit !== undefined && (body.mode !== 'build' || !edit || !editTypes.includes(edit.type) ||

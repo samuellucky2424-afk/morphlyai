@@ -242,6 +242,11 @@ function renderNavigation() {
     pill.setAttribute('aria-pressed', String(mode === id));
     rows[['chat', 'reason', 'build'].includes(id) ? 0 : 1].append(pill);
   }
+  // Creative Studio is its own full page (/studio), not a composer mode, so it is a link.
+  const studioLink = element('a', 'nav-item');
+  studioLink.href = '/studio';
+  studioLink.append(icon('video'), element('span', '', 'Creative Studio'));
+  nav.append(studioLink);
   const history = el('recents');
   history.replaceChildren();
   for (const thread of Object.values(threads).reverse().slice(0, 30)) {

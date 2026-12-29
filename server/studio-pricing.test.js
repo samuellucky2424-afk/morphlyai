@@ -13,7 +13,7 @@ test('viduVideoCredits multiplies the per-second rate by the clamped duration', 
   assert.equal(viduVideoCredits('viduq4-preview', '540p', 5), 45);
   assert.equal(viduVideoCredits('viduq4-preview', '4K', 5), 320);
   assert.equal(viduVideoCredits('viduq4-preview', '1080p', 20), 256); // clamped to 16s
-  assert.equal(viduVideoCredits('viduq4-preview', '2K', 5), null); // not offered for this model
+  assert.equal(viduVideoCredits('viduq4-preview', '2K', 5), 200); // 40 credits/sec (estimated; charge caps at actual)
   assert.equal(viduVideoCredits('unknown', '720p', 5), null);
 });
 
@@ -23,7 +23,7 @@ test('videoCredits is the ceil of Vidu credits times the conversion, at least 1'
   assert.equal(videoCredits('viduq4-preview', '1080p', 8), 191);
   assert.equal(videoCredits('viduq4-preview', '1080p', 16), 381);
   assert.equal(videoCredits('viduq4-preview', '4K', 5), 476);
-  assert.equal(videoCredits('viduq4-preview', '2K', 5), null);
+  assert.equal(videoCredits('viduq4-preview', '2K', 5), 298); // ceil(200 * 1.4871428)
 });
 
 test('videoCreditsFromVidu converts Vidu-reported credits and guards bad input', () => {

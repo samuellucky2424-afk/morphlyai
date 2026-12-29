@@ -55,7 +55,7 @@ test('submit asks Vidu to recommend a prompt when none is given', async () => {
 
 test('submit requires an image and a returned task id', async () => {
   const vidu = createVidu({ key: 'k', transport: stubTransport({ body: { task_id: 'task_ok1234' } }).transport });
-  await assert.rejects(() => vidu.submit({ image: '' }), /start image is required/);
+  await assert.rejects(() => vidu.submit({ image: '' }), /image is required/);
   const noId = createVidu({ key: 'k', transport: stubTransport({ body: { state: 'created' } }).transport });
   await assert.rejects(() => noId.submit({ image: 'data:image/png;base64,AA' }), /did not return a task ID/);
 });

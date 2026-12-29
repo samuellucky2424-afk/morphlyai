@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoResolutions, videoDurations } from '../public/studio-pricing.js';
+import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoDurations, videoAspects } from '../public/studio-pricing.js';
+import { studioTool, studioEndpoint, studioTools, studioToolOrder } from '../public/studio-tools.js';
 import { createVidu, viduModels, viduSettled, viduVideo, viduCredits } from './vidu.js';
 import { createStudioStore } from './studio-store.js';
 import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
@@ -429,9 +430,15 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return expiry > Date.now() ? new Date(expiry).toISOString() : null;
   }
 
-  // What the Creative Studio video tool offers, or false when it is not configured.
+  // What Creative Studio offers, or false when it is not configured. The browser also imports the
+  // tool catalog statically (public/studio-tools.js); this echoes the server's view so the page
+  // reflects what the backend will actually accept.
   function studioOptions() {
-    return vidu ? { model: studioVideoModel, resolutions: videoResolutions, durations: videoDurations } : false;
+    if (!vidu) return false;
+    return {
+      model: studioVideoModel, durations: videoDurations, aspects: videoAspects,
+      tools: studioToolOrder.map(id => ({ id, wired: studioTools[id].wired, resolutions: studioTools[id].resolutions })),
+    };
   }
 
   async function modelSnapshot(owner) {
@@ -468,13 +475,14 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   async function reserve(owner, run, paid) {
     const requestHash = toHash(JSON.stringify(run));
     const activation = run.purpose === 'activation';
-    const video = run.mode === 'video';
-    const credits = video ? videoCredits(studioVideoModel, run.resolution, run.duration)
+    const studio = Boolean(studioTool(run.mode));
+    if (studio && !vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
+    const credits = studio ? videoCredits(studioVideoModel, run.resolution, run.duration)
       : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
       : activation ? activationCost : modes[run.mode].reserve;
-    if (video && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
-    const provider = video ? 'vidu' : hosted ? 'experiential' : paid ? 'runpod' : 'demo';
-    const endpoint = video ? vidu.endpoint : hosted ? run.model : paid ? inference.endpoint : null;
+    if (studio && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
+    const provider = studio ? 'vidu' : hosted ? 'experiential' : paid ? 'runpod' : 'demo';
+    const endpoint = studio ? vidu.endpoint : hosted ? run.model : paid ? inference.endpoint : null;
     return database(async sql => {
       await sql`select 1 from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment} for update`;
       const [prior] = await sql`
@@ -506,11 +514,11 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
             and created_at > now() - interval '1 minute'
         `;
         if (recent.attempts >= 10) throw new PreviewError(429, 'Too many model requests. Try again in a minute.');
-      } else if (live && !video) {
+      } else if (live && !studio) {
         const awake = await activeUntil(sql, owner);
         if (activation && awake) return { id: null, created: false };
         if (!activation && !awake) throw new PreviewError(409, 'Start the model before sending a message.');
-      } else if (paid && !video && paidLimit !== null && counts.gpu >= paidLimit) {
+      } else if (paid && !studio && paidLimit !== null && counts.gpu >= paidLimit) {
         throw new PreviewError(429, 'The Runpod preview test limit has been reached.');
       }
       const [wallet] = await sql`
@@ -529,7 +537,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const [{ id }] = await sql`
         select morphly_workspace.reserve_run(
           ${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, ${provider},
-          ${endpoint}, ${video ? 'vidu-video-3x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
+          ${endpoint}, ${studio ? 'vidu-video-3x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
         ) as id
       `.catch(error => {
         if (error.code === 'P0002' && error.message === 'RunPod daily budget reached') {
@@ -547,7 +555,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   async function dispatch(owner, id, run) {
-    if (run.mode === 'video') return dispatchVideo(owner, id, run);
+    if (studioTool(run.mode)) return dispatchVideo(owner, id, run);
     let researchProfile = run.mode === 'research' && advancedResearch ? run.researchProfile ?? 'web' : null;
     let prepared = { sources: [] };
     let picture = false;
@@ -737,16 +745,19 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   // Creative Studio video. Vidu is a separate create-then-poll provider, kept apart from the Runpod
   // text/image path (as the experiential provider is): dispatchVideo submits, inspectVideo polls.
   async function dispatchVideo(owner, id, run) {
+    const endpoint = studioEndpoint(run.mode, run.source, run.images?.length ?? 0);
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
-        dispatch_input = ${sql.json({ resolution: run.resolution, duration: run.duration, sentAt: Date.now() })}
+        dispatch_input = ${sql.json({ mode: run.mode, endpoint, resolution: run.resolution, duration: run.duration, sentAt: Date.now() })}
       where id = ${id} and status = 'reserved' returning id
     `);
     if (!claimed) return;
     try {
       const task = await vidu.submit({
-        model: viduModels.video, image: run.images[0], prompt: run.prompt,
-        duration: run.duration, resolution: run.resolution, audio: run.audio, seed: run.seed,
+        endpoint, model: viduModels[run.mode] ?? studioVideoModel, images: run.images, prompt: run.prompt,
+        duration: run.duration, resolution: run.resolution, aspect: run.aspect,
+        // A talking avatar is pointless without sound, so audio is always on for it.
+        audio: run.mode === 'avatar' ? true : run.audio, seed: run.seed,
       });
       await database(sql => sql`
         update morphly_workspace.runs set status = 'submitted', provider_job_id = ${task}
@@ -836,9 +847,16 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (run.mode === 'code' && !hasCodeAccess(owner)) {
       throw new PreviewError(403, 'Code is unavailable for this account.');
     }
-    if (run.mode === 'video') {
+    const studio = studioTool(run.mode);
+    if (studio) {
       if (!vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
-      if (!run.images || run.images.length !== 1) throw new PreviewError(400, 'Attach one image to animate.');
+      if (!studio.wired) throw new PreviewError(400, studio.name + ' isn’t available yet.');
+      if (!run.images || run.images.length < 1 || run.images.length > studio.maxImages) {
+        throw new PreviewError(400, studio.maxImages === 1 ? 'Attach one image.' : 'Attach 1 to ' + studio.maxImages + ' images.');
+      }
+      if (run.mode === 'video' && run.source !== 'reference' && run.images.length !== 1) {
+        throw new PreviewError(400, 'Image to video takes exactly one image.');
+      }
     }
     if (hosted) {
       const tier = qualityTiers.find(entry => entry.id === (run.quality ?? defaultQuality));

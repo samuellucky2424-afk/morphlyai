@@ -5,12 +5,18 @@
 const taskId = /^[A-Za-z0-9_-]{6,120}$/;
 const rejectedSubmissionStatuses = new Set([400, 401, 402, 403, 404, 405, 413, 415, 422, 429]);
 const resolutions = new Set(['540p', '720p', '1080p', '2K', '4K']);
+const aspectRatios = new Set(['16:9', '9:16', '1:1', '4:3', '3:4']);
+const endpoints = new Set(['img2video', 'reference2video']);
 const terminalStates = new Set(['success', 'failed']);
 
-// Vidu model id per Morphly Creative Studio tool. Stage 1 ships Video only; the rest are listed
-// so the provider mapping lives in one place as later stages turn them on.
+// Vidu model id per Morphly Creative Studio tool. Every Creative Studio video tool runs on the
+// same viduq4-preview model; the tools differ in which endpoint and prompt framing they use
+// (see server/studio-tools.js), not the model.
 export const viduModels = {
   video: 'viduq4-preview',
+  ads: 'viduq4-preview',
+  drama: 'viduq4-preview',
+  avatar: 'viduq4-preview',
 };
 
 // Clamp a requested duration to Vidu's accepted 3-16 second range; default 5.
@@ -22,6 +28,10 @@ export function viduDuration(value) {
 
 export function viduResolution(value) {
   return resolutions.has(value) ? value : '720p';
+}
+
+export function viduAspect(value) {
+  return aspectRatios.has(value) ? value : '16:9';
 }
 
 // True once a polled task can no longer change (so the gateway can settle it).
@@ -72,17 +82,25 @@ export function createVidu({ key, transport = fetch, base = 'https://api.vidu.co
   return {
     // Stored in runs.endpoint_id so the gateway knows a run is a Vidu task when it polls.
     endpoint: 'vidu',
-    // Create an image-to-video task. image is a base64 data URI or a public URL (Vidu accepts
-    // either); the request body must stay under 20MB, which the gateway enforces on upload.
-    async submit({ model = viduModels.video, image, prompt, duration, resolution, audio = true, seed = 0 }) {
-      if (typeof image !== 'string' || !image) throw new Error('A start image is required.');
+    // Create a video task. Each image is a base64 data URI or a public URL (Vidu accepts either);
+    // the whole request body must stay under 20MB, which the gateway enforces on upload.
+    //   endpoint 'img2video'       — animate exactly one start image (Creative Studio "Video").
+    //   endpoint 'reference2video' — reference 1-15 subject/scene images, with an aspect ratio
+    //                                (Ads, Drama, Avatar, and Video's reference mode).
+    async submit({ endpoint = 'img2video', model = viduModels.video, image, images, prompt, duration, resolution, aspect, audio = true, seed = 0 }) {
+      const path = endpoints.has(endpoint) ? endpoint : 'img2video';
+      const list = (Array.isArray(images) ? images : [image]).filter(v => typeof v === 'string' && v);
+      if (!list.length) throw new Error('At least one image is required.');
+      if (path === 'img2video' && list.length !== 1) throw new Error('Image to video accepts exactly one image.');
+      if (path === 'reference2video' && list.length > 15) throw new Error('Reference to video accepts at most 15 images.');
       const hasPrompt = typeof prompt === 'string' && prompt.trim().length > 0;
-      const result = await vidu('/img2video', {
+      const result = await vidu('/' + path, {
         model,
-        images: [image],
+        images: list,
         ...(hasPrompt ? { prompt: prompt.trim().slice(0, 20000), is_rec: false } : { is_rec: true }),
         duration: viduDuration(duration),
         resolution: viduResolution(resolution),
+        ...(path === 'reference2video' ? { aspect_ratio: viduAspect(aspect) } : {}),
         audio: audio !== false,
         seed: Number.isInteger(seed) ? seed : 0,
       }, 30000);

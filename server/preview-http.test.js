@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createPreviewCloud } from './preview-cloud.js';
-import { createPreviewHandler } from './preview-http.js';
+import { createPreviewHandler, validateRun } from './preview-http.js';
 
 const origin = 'https://morphly-preview.example.test';
 let calls = 0;
@@ -17,6 +17,32 @@ function job(body = {}, requestOrigin = origin) {
     body: JSON.stringify({ requestId: randomUUID(), threadId: randomUUID(), mode: 'reason', prompt: 'Demo question', ...body }),
   });
 }
+
+test('validateRun accepts a well-formed Creative Studio video request', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40);
+  const run = validateRun({
+    requestId: randomUUID(), threadId: randomUUID(), mode: 'video', prompt: 'a slow push in',
+    images: [image], resolution: '720p', duration: 8, seed: 42,
+  });
+  assert.equal(run.mode, 'video');
+  assert.equal(run.resolution, '720p');
+  assert.equal(run.duration, 8);
+  assert.equal(run.audio, true);
+  assert.equal(run.seed, 42);
+  assert.deepEqual(run.images, [image]);
+});
+
+test('validateRun rejects malformed Creative Studio video requests', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40);
+  const base = { requestId: randomUUID(), threadId: randomUUID(), mode: 'video', prompt: 'move it',
+    images: [image], resolution: '720p', duration: 5 };
+  assert.throws(() => validateRun({ ...base, images: undefined }), /Attach one image/);
+  assert.throws(() => validateRun({ ...base, images: [image, image] }), /Attach one image/);
+  assert.throws(() => validateRun({ ...base, resolution: '8K' }), /resolution/);
+  assert.throws(() => validateRun({ ...base, duration: 7 }), /duration/);
+  assert.throws(() => validateRun({ ...base, audio: 'yes' }), /audio/);
+  assert.throws(() => validateRun({ ...base, seed: -1 }), /seed/);
+});
 
 test('the Vercel guest preview only invokes the demo and sets credit amounts on the server', async () => {
   const status = await handle(new Request(origin + '/api/session'));

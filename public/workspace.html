@@ -8,7 +8,8 @@
   <meta name="description" content="Morphly is a credit-based workspace for chat, reasoning, and building.">
   <title>Morphly</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/morphly-icon-192.png" type="image/png">
+  <link rel="icon" href="/morphly-icon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="/morphly-icon-192.png" sizes="192x192" type="image/png">
   <link rel="apple-touch-icon" href="/morphly-icon-180.png">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
@@ -23,7 +24,7 @@
   <div class="app" id="app" hidden>
     <button class="drawer-scrim" id="scrim" aria-label="Close navigation" hidden></button>
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
-      <a href="/" class="brand" aria-label="Morphly home"><span class="brand-mark" data-icon="mark"></span><span>Morphly</span></a>
+      <a href="/" class="brand" aria-label="Morphly home"><img class="brand-logo" src="/morphly-logo.png" alt="Morphly" width="108" height="24"></a>
       <button class="icon-button drawer-close" id="close-menu" aria-label="Close navigation" data-icon="close"></button>
       <button class="new-chat" id="new-chat"><span data-icon="plus"></span>New chat</button>
       <nav class="mode-nav" id="navigation" aria-label="Modes"></nav>
@@ -104,6 +105,11 @@
                   <option value="tor">Dark Web Research</option>
                 </select>
                 <small id="research-mode-note"></small>
+              </div>
+              <div class="studio-options" id="studio-options" hidden>
+                <label for="studio-resolution">Resolution<select id="studio-resolution"></select></label>
+                <label for="studio-duration">Duration<select id="studio-duration"></select></label>
+                <label class="studio-audio" for="studio-audio"><input type="checkbox" id="studio-audio" checked>Sound</label>
               </div>
               <div class="edit-status" id="edit-status" hidden>
                 <span role="status" id="edit-status-text">Send this revision as a new turn.</span>

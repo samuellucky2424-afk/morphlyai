@@ -59,7 +59,8 @@ function frame({ path, title, description, body }) {
   <meta name="description" content="${summary}">
   <link rel="canonical" href="${canonical}">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/morphly-icon-192.png" type="image/png">
+  <link rel="icon" href="/morphly-icon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="/morphly-icon-192.png" sizes="192x192" type="image/png">
   <link rel="apple-touch-icon" href="/morphly-icon-180.png">
   <meta property="og:site_name" content="Morphly">
   <meta property="og:type" content="website">
@@ -76,7 +77,7 @@ function frame({ path, title, description, body }) {
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="masthead wrap">
-    <a class="wordmark" href="${homePath}"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
+    <a class="wordmark" href="${homePath}"><img class="wordmark-logo" src="/morphly-logo.png" alt="Morphly" width="135" height="30"></a>
     <nav aria-label="Main navigation">
       <a href="${homePath}#features">Features</a>
       <a href="/pricing"${path === '/pricing' ? ' aria-current="page"' : ''}>Pricing</a>
@@ -85,7 +86,7 @@ function frame({ path, title, description, body }) {
   </header>
   <main id="main" class="wrap">${body}</main>
   <footer class="footer wrap">
-    <a class="wordmark" href="${homePath}"><span class="mark" aria-hidden="true">✦</span>Morphly</a>
+    <a class="wordmark" href="${homePath}"><img class="wordmark-logo" src="/morphly-logo.png" alt="Morphly" width="135" height="30"></a>
     <nav aria-label="Footer navigation">
       <a href="${homePath}#features">Features</a>
       <a href="/pricing">Pricing</a>
@@ -215,6 +216,7 @@ const robots = [
   'Allow: /privacy$', 'Allow: /terms$', 'Allow: /acceptable-use$', 'Allow: /refunds$',
   'Allow: /sitemap.xml$', 'Allow: /marketing.css$', 'Allow: /marketing.js$', 'Allow: /instrument-serif.woff2$',
   'Allow: /manifest.webmanifest$', 'Allow: /morphly-icon-180.png$', 'Allow: /morphly-icon-192.png$', 'Allow: /morphly-icon-512.png$',
+  'Allow: /morphly-icon-32.png$', 'Allow: /morphly-logo.png$',
   'Sitemap: ' + origin + '/sitemap.xml',
 ].join('\n') + '\n';
 

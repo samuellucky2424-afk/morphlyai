@@ -1,6 +1,9 @@
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
+import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoResolutions, videoDurations } from '../public/studio-pricing.js';
+import { createVidu, viduModels, viduSettled, viduVideo, viduCredits } from './vidu.js';
+import { createStudioStore } from './studio-store.js';
 import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
 import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
@@ -113,6 +116,12 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       })
     : null;
   const sitePictures = live && inference ? createSitePictures({ inference, transport }) : null;
+  // Creative Studio (Vidu) video. Live-only, and needs both the Vidu key and the service-role key
+  // used to store finished videos in Supabase Storage; without either, the feature stays off.
+  const vidu = live && env.VIDU_API_KEY && env.SUPABASE_SERVICE_ROLE_KEY
+    ? createVidu({ key: env.VIDU_API_KEY, transport }) : null;
+  const studioStore = vidu
+    ? createStudioStore({ url: SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY, transport }) : null;
   const advancedResearch = live && !hosted && Boolean(inference) && env.MORPHLY_ADVANCED_RESEARCH === '1';
   const profiles = advancedResearch ? ['web', 'deep', ...(env.MORPHLY_RESEARCH_TOR === '1' ? ['tor'] : [])] : ['web'];
   const codeTools = live && !hosted && inference && env.MORPHLY_CODE === '1'
@@ -420,10 +429,15 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return expiry > Date.now() ? new Date(expiry).toISOString() : null;
   }
 
+  // What the Creative Studio video tool offers, or false when it is not configured.
+  function studioOptions() {
+    return vidu ? { model: studioVideoModel, resolutions: videoResolutions, durations: videoDurations } : false;
+  }
+
   async function modelSnapshot(owner) {
     const available = hasModelAccess(owner);
     if (hosted) return {
-      available, hosted: true, research: available, images: false, state: available ? 'ready' : 'unavailable',
+      available, hosted: true, research: available, images: false, video: studioOptions(), state: available ? 'ready' : 'unavailable',
       ...(available ? { defaultQuality, qualities: qualityTiers.map(tier => ({
         id: tier.id, label: tier.label,
         reserves: Object.fromEntries(['chat', 'reason', 'research', 'build'].map(mode => [mode, reserveFor(tier, mode)])),
@@ -432,7 +446,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const base = {
       available, cost: activationCost, idleMinutes,
       research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
-      code: hasCodeAccess(owner), vision: available,
+      code: hasCodeAccess(owner), vision: available, video: studioOptions(),
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {
@@ -454,10 +468,13 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   async function reserve(owner, run, paid) {
     const requestHash = toHash(JSON.stringify(run));
     const activation = run.purpose === 'activation';
-    const credits = hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
+    const video = run.mode === 'video';
+    const credits = video ? videoCredits(studioVideoModel, run.resolution, run.duration)
+      : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
       : activation ? activationCost : modes[run.mode].reserve;
-    const provider = hosted ? 'experiential' : paid ? 'runpod' : 'demo';
-    const endpoint = hosted ? run.model : paid ? inference.endpoint : null;
+    if (video && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
+    const provider = video ? 'vidu' : hosted ? 'experiential' : paid ? 'runpod' : 'demo';
+    const endpoint = video ? vidu.endpoint : hosted ? run.model : paid ? inference.endpoint : null;
     return database(async sql => {
       await sql`select 1 from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment} for update`;
       const [prior] = await sql`
@@ -489,11 +506,11 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
             and created_at > now() - interval '1 minute'
         `;
         if (recent.attempts >= 10) throw new PreviewError(429, 'Too many model requests. Try again in a minute.');
-      } else if (live) {
+      } else if (live && !video) {
         const awake = await activeUntil(sql, owner);
         if (activation && awake) return { id: null, created: false };
         if (!activation && !awake) throw new PreviewError(409, 'Start the model before sending a message.');
-      } else if (paid && paidLimit !== null && counts.gpu >= paidLimit) {
+      } else if (paid && !video && paidLimit !== null && counts.gpu >= paidLimit) {
         throw new PreviewError(429, 'The Runpod preview test limit has been reached.');
       }
       const [wallet] = await sql`
@@ -512,7 +529,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const [{ id }] = await sql`
         select morphly_workspace.reserve_run(
           ${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, ${provider},
-          ${endpoint}, ${hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
+          ${endpoint}, ${video ? 'vidu-video-3x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
         ) as id
       `.catch(error => {
         if (error.code === 'P0002' && error.message === 'RunPod daily budget reached') {
@@ -530,6 +547,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   async function dispatch(owner, id, run) {
+    if (run.mode === 'video') return dispatchVideo(owner, id, run);
     let researchProfile = run.mode === 'research' && advancedResearch ? run.researchProfile ?? 'web' : null;
     let prepared = { sources: [] };
     let picture = false;
@@ -716,6 +734,99 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return send({ job: publicJob(await getRun(row.owner_id, row.id)), wallet: await walletSnapshot(row.owner_id) });
   }
 
+  // Creative Studio video. Vidu is a separate create-then-poll provider, kept apart from the Runpod
+  // text/image path (as the experiential provider is): dispatchVideo submits, inspectVideo polls.
+  async function dispatchVideo(owner, id, run) {
+    const [claimed] = await database(sql => sql`
+      update morphly_workspace.runs set status = 'dispatching',
+        dispatch_input = ${sql.json({ resolution: run.resolution, duration: run.duration, sentAt: Date.now() })}
+      where id = ${id} and status = 'reserved' returning id
+    `);
+    if (!claimed) return;
+    try {
+      const task = await vidu.submit({
+        model: viduModels.video, image: run.images[0], prompt: run.prompt,
+        duration: run.duration, resolution: run.resolution, audio: run.audio, seed: run.seed,
+      });
+      await database(sql => sql`
+        update morphly_workspace.runs set status = 'submitted', provider_job_id = ${task}
+        where id = ${id} and status in ('dispatching','unknown')
+      `);
+    } catch (error) {
+      if (error.rejection) {
+        const message = error.rejection === 'provider-billing'
+          ? 'The video provider account is out of funds. Your reserved credits were returned.'
+          : 'The video provider rejected the request. Your reserved credits were returned.';
+        await refundUndelivered(owner, id, error.rejection, message);
+        return;
+      }
+      await database(sql => sql`update morphly_workspace.runs set status = 'unknown' where id = ${id} and status = 'dispatching'`);
+    }
+  }
+
+  async function reconcileVideo(row) {
+    let result;
+    try {
+      result = await vidu.status(row.provider_job_id);
+    } catch (error) {
+      if (error.status === 404) {
+        await settle(row.id, 'failed', 0, { code: 'provider-missing', error: 'The video task could not be found.' });
+      }
+      return;
+    }
+    if (!viduSettled(result)) return;
+    if (result.state !== 'success') {
+      await settle(row.id, 'failed', 0, { code: 'provider-failed',
+        error: 'The video could not be generated' + (result.err_code ? ' (' + String(result.err_code).slice(0, 40) + ')' : '') + '.' });
+      return;
+    }
+    const video = viduVideo(result);
+    if (!video) {
+      await settle(row.id, 'failed', 0, { code: 'provider-empty', error: 'The provider returned no video.' });
+      return;
+    }
+    const reserved = Number(row.reserved);
+    const credits = videoCreditsFromVidu(viduCredits(result));
+    const charge = Math.min(credits ?? reserved, reserved);
+    // Vidu's URLs expire in 24 hours, so copy the video (and its cover) into Supabase Storage.
+    // If the copy fails, fall back to the Vidu URL so the user still receives what they paid for.
+    let output;
+    try {
+      const stored = await studioStore.fetchAndSave(video.url, `${row.owner_id}/${row.id}.mp4`, 'video/mp4');
+      const cover = video.cover
+        ? await studioStore.fetchAndSave(video.cover, `${row.owner_id}/${row.id}.jpg`, 'image/jpeg').catch(() => null)
+        : null;
+      output = { video: stored, cover, taskId: row.provider_job_id, stored: true };
+    } catch {
+      output = { video: video.url, cover: video.cover, taskId: row.provider_job_id, stored: false, expires: true };
+    }
+    await settle(row.id, 'complete', charge, output);
+  }
+
+  async function inspectVideo(row, cancel) {
+    const age = Date.now() - new Date(row.created_at).getTime();
+    if (cancel && !terminal.has(row.status)) throw new PreviewError(409, 'This video is already being generated.');
+    if (row.status === 'reserved' && age > 35000) await settle(row.id, 'failed');
+    if (['dispatching', 'unknown'].includes(row.status) && age > 120000) {
+      await refundUndelivered(row.owner_id, row.id, 'gateway-unconfirmed',
+        'The video provider did not accept the request. Your reserved credits were returned.');
+    }
+    if (row.status === 'submitted') {
+      if (age > 1_200_000) {
+        await settle(row.id, 'failed', 0, { code: 'gateway-timeout', error: 'The video took too long. Your reserved credits were returned.' });
+      } else {
+        const [poll] = await database(sql => sql`
+          update morphly_workspace.runs set preview_polled_at = now()
+          where id = ${row.id} and status = 'submitted'
+            and (preview_polled_at is null or preview_polled_at < now() - interval '3 seconds')
+          returning id
+        `);
+        if (poll) await reconcileVideo(row);
+      }
+    }
+    return send({ job: publicJob(await getRun(row.owner_id, row.id)), wallet: await walletSnapshot(row.owner_id) });
+  }
+
   async function start(owner, run, signal) {
     const eligible = hasModelAccess(owner);
     if (live && !eligible) throw new PreviewError(503, 'The live model is temporarily unavailable.');
@@ -724,6 +835,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
     if (run.mode === 'code' && !hasCodeAccess(owner)) {
       throw new PreviewError(403, 'Code is unavailable for this account.');
+    }
+    if (run.mode === 'video') {
+      if (!vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
+      if (!run.images || run.images.length !== 1) throw new PreviewError(400, 'Attach one image to animate.');
     }
     if (hosted) {
       const tier = qualityTiers.find(entry => entry.id === (run.quality ?? defaultQuality));
@@ -1089,6 +1204,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   async function inspect(owner, id, cancel) {
     const row = await getRun(owner, id);
     if (row.provider === 'experiential') return inspectExperiential(row, cancel);
+    if (row.provider === 'vidu') return inspectVideo(row, cancel);
     const age = Date.now() - new Date(row.created_at).getTime();
     if (row.status === 'reserved' && (cancel || age > 35000)) await settle(id, cancel ? 'cancelled' : 'failed');
     if (row.status === 'dispatching' && age > 35000) {

@@ -1,5 +1,6 @@
 import { maxImages, prepareImage } from './images.js';
 import { modes, researchModes, researchStages, samplePrompt, suggestions, templates } from './modes.js';
+import { videoCredits, studioVideoModel, videoResolutions, videoDurations } from './studio-pricing.js';
 import { artifactHtml, buildPage, buildSuggestions, filledPrompt, needsBackend, nextBlank, partFromMark, siteFiles } from './artifact.js';
 import { createZip } from './zip.js';
 import { parseTopUpAmount, quoteTopUp, topUpCreditStops, topUpExample } from './credits.js';
@@ -18,6 +19,7 @@ const icons = {
   code: '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m6.5 9.5 3 2.5-3 2.5M12 15h5"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-5 5 5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 4.7 5 13.3 0 18-5-4.7-5-13.3 0-18Z"/>',
+  video: '<rect x="2.5" y="5" width="13" height="14" rx="2"/><path d="m15.5 10 6-3.5v11L15.5 14z"/>',
   templates: '<rect x="3" y="3" width="18" height="6" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="15" y="13" width="6" height="8" rx="1.5"/>',
   paperclip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8.2-8.1"/>',
   send: '<path d="M12 20V4m-6 6 6-6 6 6"/>',
@@ -87,6 +89,10 @@ let mobilePreview = false;
 let renderedArtifact = '';
 let attachment = null;
 let images = [];
+// Creative Studio video settings, chosen in the studio composer panel.
+let studioResolution = '720p';
+let studioDuration = 5;
+let studioAudio = true;
 // The part of the website that the next message changes, picked in the preview.
 let editPart = null;
 let editing = false;
@@ -207,6 +213,7 @@ function chooseFromNavigation(id) {
 }
 
 function modeAvailable(id) {
+  if (id === 'video') return Boolean(modelState?.video);
   return !modes[id]?.limited || Boolean(modelState?.code);
 }
 
@@ -361,6 +368,8 @@ function renderMessages(scroll) {
           promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
         }));
       }
+    } else if (turn.video) {
+      renderVideoTurn(message, turn);
     } else {
       if (turn.steps?.length) message.append(renderSteps(turn.steps, true));
       const text = element('div', 'answer-text');
@@ -735,28 +744,64 @@ function syncComposer() {
   const profileSelect = el('research-profile');
   if (profiles.length && !profiles.includes(researchProfile)) researchProfile = profiles[0];
   profileSelect.value = researchProfile;
-  const featureAvailable = modeAvailable(mode) && (mode !== 'research' || ((!liveMode || modelState?.research) && profiles.includes(researchProfile)));
+  const featureAvailable = modeAvailable(mode)
+    && (mode !== 'research' || ((!liveMode || modelState?.research) && profiles.includes(researchProfile)))
+    && (mode !== 'video' || Boolean(modelState?.video));
   el('research-options').hidden = mode !== 'research';
+  el('studio-options').hidden = mode !== 'video';
   profileSelect.disabled = Boolean(busy) || !profiles.length;
   for (const option of profileSelect.options) option.disabled = !profiles.includes(option.value);
   el('research-mode-note').textContent = researchProfile === 'tor'
     ? 'Searches reviewed public onion sources. Open citations in Tor Browser.' : '';
-  el('model-panel').hidden = !liveMode;
+  // Creative Studio is independent of the keep-warm text model, so it hides the Start-model panel.
+  el('model-panel').hidden = !liveMode || mode === 'video';
   const readsImages = canReadImages();
   el('attach').hidden = liveMode && !readsImages;
   el('attachment').accept = liveMode ? 'image/jpeg,image/png,image/webp' : '.txt,.md,.csv,.json,.log,text/plain';
-  el('attach').disabled = Boolean(busy) || preparingImages;
-  el('attach').title = liveMode ? 'Add up to three images' : 'Attach a text file';
-  el('attach-label').textContent = liveMode ? 'Add image' : 'Attach file';
+  const studio = mode === 'video';
+  el('attach').disabled = Boolean(busy) || preparingImages || (studio && images.length >= 1);
+  el('attach').title = studio ? 'Add a start image' : liveMode ? 'Add up to three images' : 'Attach a text file';
+  el('attach-label').textContent = studio ? 'Start image' : liveMode ? 'Add image' : 'Attach file';
   if (el('attach-icon').dataset.icon !== (liveMode ? 'image' : 'paperclip')) paintIcon(el('attach-icon'), liveMode ? 'image' : 'paperclip');
   el('template-images').hidden = !readsImages;
   if (liveMode) syncModelPanel(ready, featureAvailable);
+  syncStudioOptions();
+  // The studio needs a start image but not the keep-warm text model; other live modes need the model ready.
+  const studioMissingImage = studio && images.length !== 1;
+  const modelBlocked = liveMode && !studio && !ready;
   el('send').hidden = ownRun;
-  el('send').disabled = !hasText || preparingImages || !!busy || !walletState || !featureAvailable || liveMode && !ready;
+  el('send').disabled = !hasText || preparingImages || !!busy || !walletState || !featureAvailable || modelBlocked || studioMissingImage;
   el('cancel-run').hidden = !ownRun || Boolean(modelState?.hosted);
   el('cancel-run').disabled = !busy?.jobId;
-  const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode]?.reserve;
-  el('composer-cost').textContent = hasText && hold ? (modelState?.hosted ? 'Reserves up to ' : 'Up to ') + hold + ' credits' : '';
+  const hold = studio ? videoCredits(studioVideoModel, studioResolution, studioDuration)
+    : modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode]?.reserve;
+  const showCost = hold && (studio ? images.length === 1 : hasText);
+  el('composer-cost').textContent = showCost ? (modelState?.hosted ? 'Reserves up to ' : 'Up to ') + hold + ' credits' : '';
+}
+
+const resolutionLabels = { '540p': '540p', '720p': '720p · HD', '1080p': '1080p · Full HD', '4K': '4K · Ultra HD' };
+
+function syncStudioOptions() {
+  if (mode !== 'video') return;
+  const options = modelState?.video || { resolutions: videoResolutions, durations: videoDurations };
+  const resolution = el('studio-resolution');
+  const duration = el('studio-duration');
+  if (!resolution.options.length) {
+    for (const value of options.resolutions) resolution.append(optionNode(value, resolutionLabels[value] || value));
+    for (const value of options.durations) duration.append(optionNode(String(value), value + ' seconds'));
+  }
+  if (!options.resolutions.includes(studioResolution)) studioResolution = options.resolutions[0];
+  if (!options.durations.includes(studioDuration)) studioDuration = options.durations[0];
+  resolution.value = studioResolution;
+  duration.value = String(studioDuration);
+  el('studio-audio').checked = studioAudio;
+  resolution.disabled = duration.disabled = el('studio-audio').disabled = Boolean(busy);
+}
+
+function optionNode(value, label) {
+  const node = element('option', '', label);
+  node.value = value;
+  return node;
 }
 
 function modelIsReady() {
@@ -1019,10 +1064,14 @@ async function runJob(run) {
 
 function submitRun(text, file = null, photos = null, part = null) {
   const clean = text?.trim();
-  if (!clean || busy || preparingImages || !walletState || !modes[mode]?.model || !modeAvailable(mode) || liveMode && !modelIsReady()) return;
+  const studio = mode === 'video';
+  if (!clean || busy || preparingImages || !walletState || !modes[mode]?.model || !modeAvailable(mode)
+    || (liveMode && !studio && !modelIsReady())) return;
+  if (studio && (!modelState?.video || (photos || images).length !== 1)) return;
   const profiles = modelState?.researchProfiles ?? localResearchProfiles ?? ['web'];
   if (mode === 'research' && ((liveMode && !modelState.research) || !profiles.includes(researchProfile))) return;
-  const hold = modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode].reserve;
+  const hold = studio ? videoCredits(studioVideoModel, studioResolution, studioDuration)
+    : modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode].reserve;
   if (modelState?.hosted && !hold) return;
   if (walletState.available < hold) {
     showError('You need ' + hold + ' available credits for this run.');
@@ -1046,7 +1095,8 @@ function submitRun(text, file = null, photos = null, part = null) {
   if (part) sentParts.set(turnKey(threads[activeId], threads[activeId].turns.at(-1)), part);
   saveThreads();
   const run = { threadId: activeId, request: { requestId, mode, prompt: clean, attachment: file, threadId: activeId,
-    ...(photos && { images: photos }), ...(part && { edit: part }) } };
+    ...(photos && { images: photos }), ...(part && { edit: part }),
+    ...(studio && { resolution: studioResolution, duration: studioDuration, audio: studioAudio }) } };
   if (mode === 'research') {
     run.request.researchProfile = researchProfile;
     if (localResearchProfiles || modelState?.researchProfiles?.includes('deep')) run.researchStage = 'preparing';
@@ -1065,6 +1115,7 @@ function submitRun(text, file = null, photos = null, part = null) {
 }
 
 function canReadImages() {
+  if (mode === 'video') return liveMode && Boolean(modelState?.video);
   return liveMode && Boolean(modelState?.vision) && mode !== 'image';
 }
 
@@ -1077,6 +1128,31 @@ function picture(url, alt) {
   image.src = url;
   image.alt = alt;
   return image;
+}
+
+function renderVideoTurn(message, turn) {
+  const frame = element('figure', 'studio-result');
+  const video = element('video', 'studio-video');
+  video.src = turn.video;
+  video.controls = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
+  if (turn.cover) video.poster = turn.cover;
+  frame.append(video);
+  message.append(frame);
+  if (turn.expires) {
+    message.append(element('p', 'message-note', 'This video link is temporary — download it within 24 hours to keep it.'));
+  }
+  const actions = element('div', 'message-actions');
+  actions.append(button('Download video', 'download', 'text-button', () => {
+    const download = element('a');
+    download.href = turn.video;
+    download.download = 'morphly-video.mp4';
+    download.target = '_blank';
+    download.rel = 'noopener noreferrer';
+    download.click();
+  }));
+  message.append(actions);
 }
 
 function setImages(next, kept = false) {
@@ -1104,8 +1180,8 @@ async function addImages(files) {
   if (busy || preparingImages) return;
   const thread = activeId;
   const currentMode = mode;
-  const room = maxImages - images.length;
-  showError(files.length > room ? 'You can attach up to three images.' : '');
+  const room = (mode === 'video' ? 1 : maxImages) - images.length;
+  showError(files.length > room ? (mode === 'video' ? 'Creative Studio animates one image.' : 'You can attach up to three images.') : '');
   preparingImages = true;
   syncComposer();
   for (const file of files.slice(0, Math.max(0, room))) {
@@ -1887,6 +1963,9 @@ el('cancel-run').addEventListener('click', async () => {
   try { await api('jobs/' + busy.jobId + '/cancel', {}); }
   catch { showError('Could not cancel the run. Try again.'); }
 });
+el('studio-resolution').addEventListener('change', event => { studioResolution = event.currentTarget.value; syncComposer(); });
+el('studio-duration').addEventListener('change', event => { studioDuration = Number(event.currentTarget.value); syncComposer(); });
+el('studio-audio').addEventListener('change', event => { studioAudio = event.currentTarget.checked; });
 
 if (new URLSearchParams(location.hash.slice(1)).has('access_token')) {
   history.replaceState(null, '', location.pathname + location.search);

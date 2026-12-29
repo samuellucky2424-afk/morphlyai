@@ -4,7 +4,8 @@
 // dispatch → poll /api/jobs flow the workspace uses. Finished videos are stored in Supabase
 // Storage by the gateway and shown here; "My creations" lists every run the gateway has recorded.
 import { studioTools, studioToolOrder, isStudioVideoTool } from './studio-tools.js';
-import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds } from './studio-pricing.js';
+import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem } from './studio-pricing.js';
+import { audioSeconds } from './studio-audio.js';
 
 // Short Drama Ads accepts these exact durations (seconds); the gateway validates the same set.
 const dramaAdsDurations = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 25, 30];
@@ -44,7 +45,7 @@ const modes = studioToolOrder.map(id => ({ ...studioTools[id], ...toolMeta[id] }
 const toolById = id => modes.find(m => m.id === id);
 
 let account = null, wallet = null, serverTools = null, live = false, loaded = false;
-let selected = 'video', formState = {}, fileState = {}, creations = [], creationsFailed = false, following = null, currentPage = 'studio', busy = false, lastOutput = null, toastTimer;
+let selected = 'video', formState = {}, fileState = {}, creations = [], creationsFailed = false, following = null, creditPrice, currentPage = 'studio', busy = false, lastOutput = null, toastTimer;
 
 function mode() { return toolById(selected); }
 function state() { return formState[selected] ?? (formState[selected] = { ...mode().defaults }); }
@@ -67,7 +68,10 @@ async function api(path, body) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(result.error || 'Request failed.'), { status: response.status });
   if (result.live !== undefined) live = result.live;
-  if (result.model?.video) serverTools = result.model.video.tools || serverTools;
+  if (result.model?.video) {
+    serverTools = result.model.video.tools || serverTools;
+    creditPrice = result.model.video.creditPrice || creditPrice;
+  }
   if (result.wallet) { wallet = result.wallet; renderWallet(); }
   return result;
 }
@@ -101,16 +105,21 @@ function renderWallet() {
 }
 
 // ---- credit estimate --------------------------------------------------------
+const narrationSpeed = st => st.speed === 'Slow' ? 1 : st.speed === 'Fast' ? 1.5 : 1.2;
 function finite(cost) { return Number.isFinite(cost) ? cost : null; }
 function estimate() {
   const st = state();
-  if (isStudioVideoTool(selected)) return finite(videoCredits(studioVideoModel, st.resolution, durationInt(st.duration)));
+  if (isStudioVideoTool(selected)) return finite(videoCredits(studioVideoModel, st.resolution, durationInt(st.duration), creditPrice));
   // Solution tools price per second on their own rates; their length comes from the chosen duration,
   // the uploaded audio, or the script. Returns null until that length is known, so the UI can prompt.
-  if (selected === 'dramaads') return finite(studioReserveCredits('dramaads', st.resolution, parseInt(st.duration, 10)));
-  if (selected === 'mv') { const s = files().track?.[0]?.seconds; return s ? finite(studioReserveCredits('mv', st.resolution, s)) : null; }
-  if (selected === 'shortplay') return st.script?.trim() ? finite(studioReserveCredits('shortplay', st.resolution, scriptSeconds(st.script))) : null;
-  if (selected === 'trending') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('trending', st.resolution, s)) : null; }
+  if (selected === 'dramaads') return finite(studioReserveCredits('dramaads', st.resolution, parseInt(st.duration, 10), { creditPrice }));
+  if (selected === 'mv') {
+    const s = files().track?.[0]?.seconds;
+    return s ? finite(studioReserveCredits('mv', st.resolution, s, { creditPrice, high: st.quality === 'High', lipSync: st.lipSync })) : null;
+  }
+  if (selected === 'shortplay') return st.script?.trim()
+    ? finite(studioReserveCredits('shortplay', st.resolution, scriptSeconds(st.script, narrationSpeed(st)), { creditPrice })) : null;
+  if (selected === 'trending') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('trending', st.resolution, s, { creditPrice })) : null; }
   return null;
 }
 function renderEstimate() {
@@ -167,24 +176,13 @@ async function encodeAll(list, maxDimOverride) {
 }
 
 // ---- audio encoding (Music Video) -------------------------------------------
-// Read an audio file to a base64 data URI (what the gateway forwards to Vidu) and measure its
-// length. The whole request must stay under Vercel's 4.5 MB body limit, so the clip is capped here.
+// Read an audio file to a base64 data URI (what the gateway forwards to Vidu). The whole request must stay under Vercel's 4.5 MB body limit, so the clip is capped here.
 function readDataUri(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = () => reject(new Error('That file could not be read.'));
     reader.readAsDataURL(file);
-  });
-}
-function mediaSeconds(file) {
-  return new Promise(resolve => {
-    const url = URL.createObjectURL(file);
-    const el = document.createElement('audio');
-    el.preload = 'metadata';
-    el.onloadedmetadata = () => { URL.revokeObjectURL(url); resolve(Number.isFinite(el.duration) ? Math.round(el.duration) : null); };
-    el.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
-    el.src = url;
   });
 }
 
@@ -224,10 +222,13 @@ function validate() {
   } else if (selected === 'mv') {
     if (!imgs.length) return 'Add at least one image.';
     if (!f.track?.[0]) return 'Attach an audio track (MP3, WAV, AAC or M4A).';
+    const problem = trackProblem(f.track[0].seconds, st.resolution, st.lipSync);
+    if (problem) return problem;
   } else if (selected === 'shortplay') {
     if (!st.title?.trim()) return 'Give your drama a title.';
     if (st.title.trim().length > 20) return 'The title must be 20 characters or fewer.';
     if (!st.script?.trim()) return 'Write the drama script first.';
+    if (scriptProblem(st.script)) return scriptProblem(st.script);
   }
   const cost = estimate();
   if (cost == null) return selected === 'mv' ? 'Attach an audio track to price this.'
@@ -239,7 +240,7 @@ function validate() {
 // Build the per-tool /api/jobs request body. Field names match the gateway's validateStudio contract.
 async function buildRequest() {
   const st = state();
-  const base = { requestId: crypto.randomUUID(), threadId: crypto.randomUUID(), mode: selected, resolution: st.resolution };
+  const base = { requestId: crypto.randomUUID(), threadId: crypto.randomUUID(), mode: selected, resolution: st.resolution, maxCredits: estimate() };
   const aspect = st.ratio && st.ratio !== 'Original' ? st.ratio : undefined;
   if (isStudioVideoTool(selected)) {
     return { ...base, prompt: composePrompt().slice(0, 6000) || 'Generate a video.', images: await encodeAll(files().reference),
@@ -253,7 +254,6 @@ async function buildRequest() {
   if (selected === 'mv') {
     const track = files().track[0];
     return { ...base, prompt: st.prompt.slice(0, 3000), images: await encodeAll(files().reference, 768), track: track.dataUri, aspect,
-      ...(track.seconds ? { audioSeconds: track.seconds } : {}),
       mvQuality: st.quality === 'High' ? 'high' : 'standard', lipSync: st.lipSync === true, addSubtitle: st.subtitle === true };
   }
   if (selected === 'shortplay') {
@@ -264,7 +264,7 @@ async function buildRequest() {
     return { ...base, scriptName: st.title.trim().slice(0, 20), scriptContent: st.script, aspect,
       ...(assets ? { assets } : {}), ...(st.style?.trim() ? { style: st.style.trim().slice(0, 30) } : {}),
       language: st.language === 'Chinese' ? 'zh' : 'en',
-      ttsSpeed: st.speed === 'Slow' ? 1 : st.speed === 'Fast' ? 1.5 : 1.2,
+      ttsSpeed: narrationSpeed(st),
       lipsync: st.lipsync !== false, addSubtitle: st.subtitle === true };
   }
   return base;
@@ -493,7 +493,10 @@ async function setAudio(key, incoming) {
   if (!/^audio\//.test(file.type)) { toast('Choose an audio file (MP3, WAV, AAC or M4A).'); return; }
   if (file.size > 3_000_000) { toast('That track is too large. Use a clip under ~3 MB so it fits in one request.'); return; }
   try {
-    const [dataUri, seconds] = await Promise.all([readDataUri(file), mediaSeconds(file)]);
+    const seconds = audioSeconds(new Uint8Array(await file.arrayBuffer()));
+    const problem = trackProblem(seconds);
+    if (problem) { toast(problem); return; }
+    const dataUri = await readDataUri(file);
     files()[key] = [{ name: file.name, dataUri, seconds }];
     renderForm();
   } catch { toast('That audio file could not be read.'); }

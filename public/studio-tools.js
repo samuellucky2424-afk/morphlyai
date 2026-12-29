@@ -37,7 +37,7 @@ export const studioTools = Object.freeze({
   dramaads: {
     id: 'dramaads', name: 'Short Drama Ads', model: 'Morphly Drama Ads', sub: 'Story-driven ads', icon: 'ads', api: 'dramaads',
     title: 'Turn a story into a short ad', description: 'A narrative ad from your product images and a creative brief.',
-    wired: true, maxImages: 7, resolutions: ['540p', '720p', '1080p'],
+    wired: true, maxImages: 7, resolutions: ['720p', '1080p'],
   },
   drama: {
     id: 'drama', name: 'Drama', model: 'Morphly Drama', sub: 'Cinematic stories', icon: 'drama', api: 'reference2video',

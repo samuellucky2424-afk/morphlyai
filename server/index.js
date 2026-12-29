@@ -41,6 +41,7 @@ const staticFiles = new Map([
   ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
   ['/modes.js', 'modes.js', 'text/javascript; charset=utf-8'],
   ['/studio-pricing.js', 'studio-pricing.js', 'text/javascript; charset=utf-8'],
+  ['/studio-audio.js', 'studio-audio.js', 'text/javascript; charset=utf-8'],
   ['/studio-tools.js', 'studio-tools.js', 'text/javascript; charset=utf-8'],
   ['/studio', 'studio.html', 'text/html; charset=utf-8'],
   ['/studio.css', 'studio.css', 'text/css; charset=utf-8'],

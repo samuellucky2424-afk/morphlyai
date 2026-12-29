@@ -1,6 +1,7 @@
 import { BachsCheckoutError, createBachs } from './bachs.js';
 import { PreviewError, requestBytes, requestJson, send, uuid } from './preview-http.js';
 import { quoteTopUp, topUpCreditStops } from '../public/credits.js';
+import { defaultCreditPrice, ngnPerUsd } from '../public/studio-pricing.js';
 import { privateKey } from './growth.js';
 
 export function sandboxBachsEnv(env) {
@@ -36,19 +37,40 @@ export function createPayments({ env, environment, database, transport, abuseSec
     ? createBachs({ ...config, appOrigin: env.MORPHLY_CUSTOM_ORIGIN }) : null;
   const enabled = Boolean(env.MORPHLY_BACHS_CHECKOUT === '1' && bachs && (topUp || fixedPack));
 
+  // The price set in the admin app replaces the one in the server settings.
+  async function currentTopUp() {
+    if (topUp?.currency !== 'NGN') return topUp;
+    try {
+      const [price] = await database(sql => sql`
+        select minor_per_credit from morphly_workspace.credit_prices where currency = 'NGN' order by id desc limit 1
+      `);
+      return price ? { currency, minorPerCredit: Number(price.minor_per_credit) } : topUp;
+    } catch (error) {
+      if (error.code === '42P01') return topUp; // The credit price migration has not been run.
+      throw error;
+    }
+  }
+
   return {
     enabled,
     pack: enabled && !topUp ? fixedPack : null,
-    topUp: enabled ? topUp : null,
+    topUp: async () => enabled ? currentTopUp() : null,
+
+    // Kobo per credit, which sets how many credits a Creative Studio video costs.
+    async creditPrice() {
+      const current = await currentTopUp();
+      if (!current) return defaultCreditPrice;
+      return current.currency === 'NGN' ? current.minorPerCredit : current.minorPerCredit * ngnPerUsd;
+    },
 
     async checkout(request, owner) {
       if (!enabled) throw new PreviewError(503, 'Credit top-ups are unavailable.');
       const body = await requestJson(request, 1024);
       const packId = topUp ? 'custom' : 'starter';
-      const quote = topUp ? quoteTopUp(topUp, body?.amountMinor) : fixedPack;
+      const quote = topUp ? quoteTopUp(await currentTopUp(), body?.amountMinor) : fixedPack;
       if (!uuid.test(body?.requestId || '') || body?.packId !== packId || !quote ||
           body?.amountMinor !== quote.amountMinor || body?.credits !== quote.credits) {
-        throw new PreviewError(400, 'Check the amount and confirm the current credit total.');
+        throw new PreviewError(400, 'The credit price or amount has changed. Reload Morphly and try again.');
       }
       const { amountMinor, currency, credits } = quote;
       const order = await database(async sql => {

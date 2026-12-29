@@ -59,7 +59,7 @@ export function viduVideo(result) {
   };
 }
 
-// Credits Vidu reports for a task (used to charge 3x), or null when not yet reported.
+// Credits Vidu reports for a task (used to charge 2x), or null when not yet reported.
 export function viduCredits(result) {
   const credits = Number(result?.credits);
   return Number.isFinite(credits) && credits >= 0 ? credits : null;

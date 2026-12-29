@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
-import { videoDurations, videoAspects } from '../public/studio-pricing.js';
+import { videoDurations, videoAspects, scriptProblem, trackProblem } from '../public/studio-pricing.js';
+import { audioSeconds } from '../public/studio-audio.js';
 import { studioTool } from '../public/studio-tools.js';
 import { codeToolPath } from './code-tools.js';
 import { searchBrave } from './inference.js';
@@ -126,13 +127,14 @@ function validateStudio(studio, body, prompt) {
     if (body.images.reduce((n, i) => n + i.length, 0) + body.track.length > imageRequestLimit) {
       throw new PreviewError(413, 'The images and audio are too large together. Use fewer images or a shorter clip.');
     }
-    if (body.audioSeconds !== undefined && (!Number.isInteger(body.audioSeconds) || body.audioSeconds < 1 || body.audioSeconds > 100000)) {
-      throw new PreviewError(400, 'The audio length is invalid.');
-    }
+    // The hold depends on the track's length, so measure it here instead of trusting the page.
+    const seconds = audioSeconds(new Uint8Array(Buffer.from(body.track.slice(body.track.indexOf(',') + 1), 'base64')));
+    const problem = trackProblem(seconds, resolution(), body.lipSync === true);
+    if (problem) throw new PreviewError(400, problem);
     if (body.mvQuality !== undefined && !['high', 'standard'].includes(body.mvQuality)) throw new PreviewError(400, 'Choose a supported quality.');
     if (body.language !== undefined && (typeof body.language !== 'string' || body.language.length > 8)) throw new PreviewError(400, 'Choose a supported language.');
     return { prompt, images: body.images, track: body.track, resolution: resolution(),
-      ...aspect(), ...(body.audioSeconds !== undefined && { audioSeconds: body.audioSeconds }),
+      ...aspect(), audioSeconds: seconds,
       ...(body.mvQuality !== undefined && { mvQuality: body.mvQuality }),
       lipSync: body.lipSync === true, addSubtitle: body.addSubtitle === true,
       ...(body.language !== undefined && { language: body.language }) };
@@ -143,6 +145,7 @@ function validateStudio(studio, body, prompt) {
     }
     const script = typeof body.scriptContent === 'string' ? body.scriptContent.replaceAll('\0', '') : '';
     if (!script.trim() || Buffer.byteLength(script) > 120000) throw new PreviewError(400, 'Enter a script of up to 120 KB.');
+    if (scriptProblem(script)) throw new PreviewError(400, scriptProblem(script));
     let assets;
     if (body.assets !== undefined) {
       if (!Array.isArray(body.assets) || body.assets.length > studio.maxImages) throw new PreviewError(400, 'Add up to ' + studio.maxImages + ' characters or scenes.');
@@ -205,6 +208,9 @@ export function validateRun(body) {
     runImages = images;
   }
   if (studio) {
+    if (body.maxCredits !== undefined && (!Number.isSafeInteger(body.maxCredits) || body.maxCredits < 1)) {
+      throw new PreviewError(400, 'The credit limit is invalid.');
+    }
     studioFields = validateStudio(studio, body, prompt);
     if (studioFields.images) { runImages = studioFields.images; delete studioFields.images; }
     if ('prompt' in studioFields) { if (studioFields.prompt) finalPrompt = studioFields.prompt; delete studioFields.prompt; }
@@ -226,6 +232,7 @@ export function validateRun(body) {
     ...(body.quality !== undefined ? { quality: body.quality } : {}),
     ...(runImages && { images: runImages }),
     ...(studioFields || {}),
+    ...(studio && body.maxCredits !== undefined && { maxCredits: body.maxCredits }),
     ...(edit && { edit: { section: edit.section, type: edit.type, item: edit.item, piece: edit.piece, label: edit.label } }),
   };
 }

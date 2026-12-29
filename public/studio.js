@@ -16,6 +16,8 @@ const icons = {
   ads: '<path d="M5 8h4l8-4v16l-8-4H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zM8 16l2 5M20 9l2-1m-2 7 2 1"/>',
   drama: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M3 12h18M4 8l3-5 15 4M9 4l3 4m4-2 3 3"/>',
   avatar: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2c0-4 4-6 8-6s8 2 8 6v2M9 18h6"/>',
+  mv: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  trending: '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
   edit: '<path d="m4 20 12-12 4 4L8 24M14 6l4-4m-2 2 4 4M4 4v5m-2-2h5M7 13v4m-2-2h4M20 17v4m-2-2h4"/>',
   message: '<path d="M4 4h16v13H9l-5 4z"/>', sparkles: '<path d="m12 3 2.3 6.7L21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3zM20 2v4m-2-2h4"/>',
   folder: '<path d="M3 6h7l2 3h9v11H3z"/>', code: '<path d="m8 5-6 7 6 7m8-14 6 7-6 7M14 3l-4 18"/>',

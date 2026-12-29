@@ -66,7 +66,7 @@ function frame({ path, title, description, body }) {
     <nav aria-label="Main navigation">
       <a href="${homePath}#features">Features</a>
       <a href="/pricing"${path === '/pricing' ? ' aria-current="page"' : ''}>Pricing</a>
-      <a class="button button-small" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a>
+      <a class="button button-small" href="${workspace}">Open workspace <span aria-hidden="true">↗︎</span></a>
     </nav>
   </header>
   <main id="main" class="wrap">${body}</main>
@@ -99,7 +99,7 @@ function featureLinks(items) {
     <a href="/features/${item.slug}">
       <h3>${escape(item.name)}</h3>
       <p>${escape(item.description)}</p>
-      <span aria-hidden="true">↗</span>
+      <span aria-hidden="true">↗︎</span>
     </a>
   </li>`).join('')}</ul>`;
 }
@@ -112,7 +112,7 @@ const home = frame({
     <div class="hero-copy">
       <h1>Ask better questions. <em>Make things.</em></h1>
       <p>Use Morphly AI Chat to write, research with source links, and build a website you can preview. Eligible new accounts receive 100 free credits.</p>
-      <div class="actions"><a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a>
+      <div class="actions"><a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗︎</span></a>
       <a class="quiet-link" href="#features">Explore features <span aria-hidden="true">↓</span></a></div>
     </div>
     <figure class="workspace-example">
@@ -141,7 +141,7 @@ const home = frame({
   </section>
   <section class="credit-band">
     <div><h2>Pay as you go.</h2><p>Top up your wallet when you need more credits.</p></div>
-    <a class="quiet-link" href="/pricing">See credit pricing <span aria-hidden="true">↗</span></a>
+    <a class="quiet-link" href="/pricing">See credit pricing <span aria-hidden="true">↗︎</span></a>
   </section>`,
 });
 
@@ -153,7 +153,7 @@ function featurePage(feature) {
     body: `<section class="feature-hero">
       <div><a class="crumb" href="${homePath}#features">← All features</a>
       <h1>${escape(heading)}</h1><p>${escape(intro)}</p>
-      <a class="button" href="${workspaceLink(mode)}">Open ${escape(name)} <span aria-hidden="true">↗</span></a></div>
+      <a class="button" href="${workspaceLink(mode)}">Open ${escape(name)} <span aria-hidden="true">↗︎</span></a></div>
       <aside class="prompt-example"><h2>Try this prompt</h2><blockquote>${escape(prompt)}</blockquote></aside>
     </section>
     <section class="section"><h2>How to use ${escape(name)}</h2>
@@ -169,7 +169,7 @@ const pricing = frame({
   description: 'See how Morphly credits work, how to top up your wallet, and where to review usage.',
   body: `<section class="feature-hero"><div><h1>Credits when you need them.</h1>
     <p>Morphly uses a pay-as-you-go wallet. Eligible new accounts receive 100 free credits and can top up when needed.</p>
-    <a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a></div>
+    <a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗︎</span></a></div>
     <aside class="prompt-example"><h2>Top up your way</h2>
     <p class="starting-price" id="starting-price" hidden></p>
     <p>Choose an amount in your wallet to see how many credits it buys. Bachs shows the total and any processing fee before payment.</p></aside>

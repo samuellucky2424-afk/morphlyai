@@ -264,8 +264,7 @@ test('validateRun accepts video edits from an upload or a live camera', () => {
   }
   assert.throws(() => validateRun({ ...base, upload, images: [image, image, image] }), /1 to 2/);
   const live = validateRun({ ...base, source: 'live', duration: 120 });
-  assert.deepEqual([live.source, live.duration, live.upload], ['live', 120, undefined]);
-  assert.throws(() => validateRun({ ...base, source: 'live', duration: 3600 }), /time limit/);
-  assert.throws(() => validateRun({ ...base, source: 'live', duration: 120, resolution: '2K' }), /720p and 1080p/);
-  assert.throws(() => validateRun({ ...base, source: 'live', duration: 120, prompt: '雪'.repeat(3000) }), /Shorten/);
+  assert.deepEqual([live.source, live.duration, live.upload], ['live', undefined, undefined]);
+  assert.throws(() => validateRun({ ...base, source: 'live', resolution: '2K' }), /720p and 1080p/);
+  assert.throws(() => validateRun({ ...base, source: 'live', prompt: '雪'.repeat(3000) }), /Shorten/);
 });

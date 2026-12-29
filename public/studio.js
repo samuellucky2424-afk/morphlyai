@@ -419,8 +419,9 @@ async function goLive() {
     $('liveTime').textContent = 'Ending…'; $('liveEnd').hidden = true;
     const recording = await liveSession.recording;
     liveSession = null;
-    // If the page couldn't tell Vidu to stop, the server does.
-    if (!outcome.told) await api('jobs/' + jobId + '/cancel', {}).catch(() => {});
+    // If the page couldn't tell Vidu to stop, the server does. It also logs why no picture came.
+    if (!outcome.played) console.warn('Live edit: ' + outcome.report);
+    if (!outcome.told || !outcome.played) await api('jobs/' + jobId + '/cancel', { report: outcome.report }).catch(() => {});
     renderForm();
     $('outputHint').textContent = 'Session ended. Working out the credits used…';
     const job = await settledJob(result.job);

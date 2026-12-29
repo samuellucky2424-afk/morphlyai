@@ -58,7 +58,9 @@ function studio({ rows = [], run, state = 'success', copy = true, session }) {
     },
   });
   const handle = createPreviewHandler({ env, cloud });
-  return { settled, queries, hangups, get: (path, headers = { cookie }) => handle(new Request(origin + path, { headers })) };
+  return { settled, queries, hangups, get: (path, headers = { cookie }) => handle(new Request(origin + path, { headers })),
+    post: (path, body) => handle(new Request(origin + path, { method: 'POST', body: JSON.stringify(body),
+      headers: { cookie, origin, 'content-type': 'application/json' } })) };
 }
 
 const submitted = createdAt => ({
@@ -150,4 +152,14 @@ test('the minute check ends live edits that are out of credits', async () => {
   const past = liveStudio({ status: 'on_live', start_time: unix(121) });
   assert.deepEqual(await (await past.get('/api/live-check')).json(), { ok: true });
   assert.equal(past.hangups.length, 1);
+});
+
+test('the page’s report on a live edit without a picture is logged as one plain line', async t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const failed = liveStudio({ status: 'ended', start_time: unix(100), end_time: unix(70), billed_seconds: 0, close_reason: 'timeout' });
+  const reply = await failed.post('/api/jobs/' + randomUUID() + '/cancel', { report: '1s joined; 30s ended <b>\nfake line' });
+  assert.equal((await reply.json()).job.status, 'failed');
+  const lines = logged.mock.calls.map(call => call.arguments[0]);
+  assert.deepEqual(lines, ['Morphly live edit ended unbilled: timeout after starting',
+    'Morphly live edit had no picture: 1s joined; 30s ended bfake line']);
 });

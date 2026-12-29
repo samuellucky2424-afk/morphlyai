@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
-import { videoDurations, videoAspects, scriptProblem, trackProblem, liveLimits, liveResolutions } from '../public/studio-pricing.js';
+import { videoDurations, videoAspects, scriptProblem, trackProblem, liveResolutions } from '../public/studio-pricing.js';
 import { audioSeconds } from '../public/studio-audio.js';
 import { studioTool } from '../public/studio-tools.js';
 import { codeToolPath } from './code-tools.js';
@@ -176,9 +176,8 @@ function validateStudio(studio, body, prompt) {
     const fields = { ...(body.images && { images: body.images }), resolution: resolution() };
     if (body.source === 'live') {
       if (!liveResolutions.includes(body.resolution)) throw new PreviewError(400, 'Live editing supports 720p and 1080p.');
-      if (!liveLimits.includes(body.duration)) throw new PreviewError(400, 'Choose a supported time limit.');
       if (Buffer.byteLength(prompt) > 8192) throw new PreviewError(400, 'Shorten the editing instructions.');
-      return { ...fields, source: 'live', duration: body.duration };
+      return { ...fields, source: 'live' };
     }
     const name = typeof body.upload === 'string' ? /^(.{36})\.(?:mp4|mov)$/.exec(body.upload)?.[1] : '';
     if (!uuid.test(name || '')) throw new PreviewError(400, 'Add a video to edit.');
@@ -302,6 +301,11 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env, t
         if (request.method !== 'POST') throw new PreviewError(405, 'Expected a webhook POST.');
         if (!cloud) throw new PreviewError(503, 'Payments are unavailable.');
         return await cloud.webhook(request, route === 'payments/webhook/sandbox');
+      }
+      // Called by Vercel's scheduler. It reveals nothing and is safe to repeat, so it needs no key.
+      if (route === 'live-check' && request.method === 'GET') {
+        await cloud?.checkLive?.();
+        return send({ ok: true });
       }
       if (route === codeToolPath && url.pathname.startsWith('/api/') && origins.has(url.origin)) {
         if (!cloud?.tool) throw new PreviewError(404, 'Endpoint unavailable.');

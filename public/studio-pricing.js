@@ -58,7 +58,9 @@ export function videoCreditsFromVidu(credits, creditPrice, markup) {
 // Live camera editing costs 1 Vidu credit per second at any resolution, and Morphly charges 3x.
 export const liveMarkup = 3;
 export const liveResolutions = Object.freeze(['720p', '1080p']);
-export const liveLimits = Object.freeze([60, 120, 300, 600]);
+// A session runs until it's ended or the credits run out. Vidu's session credentials last an hour.
+export const maxLiveSeconds = 3600;
+export const minLiveSeconds = 30;
 export function liveCredits(seconds, creditPrice) {
   return videoCreditsFromVidu(seconds, creditPrice, liveMarkup);
 }

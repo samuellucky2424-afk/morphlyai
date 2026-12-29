@@ -67,7 +67,8 @@
     { "source": "/api/studio/upload", "destination": "/api/gateway?route=studio/upload" },
     { "source": "/api/memory", "destination": "/api/gateway?route=memory" }
   ],
-  "functions": { "api/gateway.js": { "maxDuration": 60 }, "api/live.js": { "maxDuration": 800 } },
+  "functions": { "api/gateway.js": { "maxDuration": 60 }, "api/live.js": { "maxDuration": 800 }, "api/live-check.js": { "maxDuration": 60 } },
+  "crons": [{ "path": "/api/live-check", "schedule": "* * * * *" }],
   "headers": [{
     "source": "/(.*)",
     "headers": [

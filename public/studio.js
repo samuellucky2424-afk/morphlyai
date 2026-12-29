@@ -4,7 +4,7 @@
 // dispatch → poll /api/jobs flow the workspace uses. Finished videos are stored in Supabase
 // Storage by the gateway and shown here; "My creations" lists every run the gateway has recorded.
 import { studioTools, studioToolOrder, isStudioVideoTool } from './studio-tools.js';
-import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem, liveCredits, liveLimits, liveResolutions } from './studio-pricing.js';
+import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem, liveCredits, liveResolutions, maxLiveSeconds, minLiveSeconds } from './studio-pricing.js';
 import { videoSeconds, videoProblem, maxVideoBytes } from './studio-video.js';
 import { prepareLive, joinLive } from './studio-live.js';
 import { audioSeconds } from './studio-audio.js';
@@ -36,7 +36,7 @@ const toolMeta = {
   ads: { verb: 'Generate ad', defaults: { product: '', prompt: '', duration: '8 seconds', resolution: '720p', ratio: '9:16', audio: true } },
   drama: { verb: 'Generate scene', defaults: { prompt: '', duration: '12 seconds', resolution: '720p', ratio: '16:9', audio: true } },
   avatar: { verb: 'Generate avatar', defaults: { speech: 'Write a script', prompt: '', direction: '', voice: 'Natural', duration: '8 seconds', resolution: '720p', ratio: '9:16', audio: true, consent: false } },
-  edit: { verb: 'Edit video', defaults: { source: 'Upload video', prompt: '', effect: 'Background', limit: '2 minutes', resolution: '720p', consent: false } },
+  edit: { verb: 'Edit video', defaults: { source: 'Upload video', prompt: '', effect: 'Background', resolution: '720p', consent: false } },
   dramaads: { verb: 'Generate drama ad', defaults: { prompt: '', duration: '15 seconds', resolution: '1080p', ratio: '16:9', bgm: true } },
   mv: { verb: 'Generate music video', defaults: { prompt: '', resolution: '1080p', ratio: '9:16', quality: 'Standard', lipSync: false, subtitle: false, language: '' } },
   shortplay: { verb: 'Generate drama', defaults: { title: '', script: '', resolution: '1080p', ratio: '9:16', style: '', language: 'English', speed: 'Normal', lipsync: true, subtitle: false } },
@@ -123,13 +123,13 @@ function estimate() {
   if (selected === 'shortplay') return st.script?.trim()
     ? finite(studioReserveCredits('shortplay', st.resolution, scriptSeconds(st.script, narrationSpeed(st)), { creditPrice })) : null;
   if (selected === 'trending') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('trending', st.resolution, s, { creditPrice })) : null; }
-  if (isLiveEdit()) return finite(liveCredits(limitSeconds(st), creditPrice));
+  if (isLiveEdit()) return finite(liveCredits(maxLiveSeconds, creditPrice));
   if (selected === 'edit') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('edit', st.resolution, s, { creditPrice })) : null; }
   return null;
 }
 const isLiveEdit = () => selected === 'edit' && state().source === 'Live camera';
-const limitLabel = seconds => seconds === 60 ? '1 minute' : seconds / 60 + ' minutes';
-const limitSeconds = st => liveLimits.find(seconds => limitLabel(seconds) === st.limit) ?? liveLimits[0];
+// The credits needed to start. A live edit then runs for as long as the wallet can pay.
+const needed = cost => isLiveEdit() ? liveCredits(minLiveSeconds, creditPrice) : cost;
 function renderEstimate() {
   const wired = toolWired(selected);
   const cost = estimate();
@@ -147,10 +147,10 @@ function renderEstimate() {
       : 'Choose a resolution and duration.';
     return;
   }
-  $('estimateValue').textContent = 'Up to ' + cost.toLocaleString() + ' credits';
-  const short = wallet && wallet.available < cost;
+  $('estimateValue').textContent = isLiveEdit() ? 'About ' + (cost / maxLiveSeconds * 60).toFixed(0) + ' credits a minute' : 'Up to ' + cost.toLocaleString() + ' credits';
+  const short = wallet && wallet.available < needed(cost);
   $('estimateNote').textContent = short ? 'Not enough credits — add more on Morphly.'
-    : isLiveEdit() ? 'About ' + (cost / limitSeconds(state())).toFixed(1) + ' credits per second of edited video.' : 'Charged only for what the video uses.';
+    : isLiveEdit() ? 'Runs until you end it or your credits run out.' : 'Charged only for what the video uses.';
 }
 
 // ---- image encoding ---------------------------------------------------------
@@ -257,7 +257,7 @@ function validate() {
   const cost = estimate();
   if (cost == null) return selected === 'mv' ? 'Attach an audio track to price this.'
     : selected === 'shortplay' ? 'Write a script to price this.' : 'Choose a supported resolution and duration.';
-  if (wallet && wallet.available < cost) return 'You need ' + cost.toLocaleString() + ' available credits for this.';
+  if (wallet && wallet.available < needed(cost)) return 'You need ' + (isLiveEdit() ? 'at least ' : '') + needed(cost).toLocaleString() + ' available credits for this.';
   return '';
 }
 
@@ -293,7 +293,7 @@ async function buildRequest() {
   }
   if (selected === 'edit') {
     const edit = { ...base, ...await editRequest() };
-    return isLiveEdit() ? { ...edit, source: 'live', duration: limitSeconds(st) }
+    return isLiveEdit() ? { ...edit, source: 'live' }
       : { ...edit, source: 'upload', upload: await uploadVideo(files().video[0].file) };
   }
   return base;
@@ -389,12 +389,12 @@ async function goLive() {
     '<video id="livePreview" class="live-self" autoplay playsinline muted aria-label="Your camera"></video>' +
     '<div class="live-bar"><span id="liveTime" role="timer">Connecting</span><button type="button" id="liveEnd">End session</button></div></div>';
   $('previewStage').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  let clock, jobId = null;
+  let clock, limit, jobId = null;
   try {
     const Engine = await prepareLive();
     const result = await api('live', await buildRequest());
     jobId = following = result.job.id;
-    const limit = result.live.seconds;
+    limit = result.live.seconds;
     const outcome = await new Promise(resolve => {
       let startedAt = 0;
       const session = joinLive({ Engine, session: result.live, output: $('liveOutput'), preview: $('livePreview'), onEnd: resolve,
@@ -404,7 +404,8 @@ async function goLive() {
           $('outputHint').textContent = 'You’re live. Change the edit at any time.';
           const tick = () => {
             const seconds = Math.floor((Date.now() - startedAt) / 1000);
-            $('liveTime').textContent = clockTime(seconds) + ' / ' + clockTime(limit);
+            const left = limit - seconds;
+            $('liveTime').textContent = clockTime(seconds) + (left <= 60 ? ' · ends in ' + clockTime(Math.max(0, left)) : '');
             if (seconds >= limit) session.end('limit');
           };
           tick(); clock = setInterval(tick, 500);
@@ -428,7 +429,7 @@ async function goLive() {
       renderResult(lastOutput);
     } else renderPreview();
     toast(job.status === 'complete'
-      ? (outcome.reason === 'audit' ? 'The edit didn’t pass the content check, so the session ended. ' : 'Session ended. ') + Number(job.charged).toLocaleString() + ' credits used.'
+      ? (outcome.reason === 'audit' ? 'The edit didn’t pass the content check, so the session ended. ' : outcome.reason === 'limit' ? limit < maxLiveSeconds ? 'Your credits ran out, so the session ended. ' : 'One session can last an hour. Start another to continue. ' : 'Session ended. ') + Number(job.charged).toLocaleString() + ' credits used.'
       : job.output?.error || 'The live session ended. Your reserved credits were returned.');
   } catch (error) {
     toast(error.status || !jobId ? error.message : 'Connection interrupted. Unused credits are returned when the session ends.');
@@ -569,7 +570,7 @@ function renderForm() {
       upload('Reference images', 'reference', 'image/png,image/jpeg', 'Add up to 2 images (optional)', true) +
       area('Editing instructions', 'prompt', 'Describe what you want to replace or transform. Call your images “Image 1” and “Image 2”.') +
       '<div class="selects">' + (isLiveEdit()
-        ? dropdown('Resolution', 'resolution', liveResolutions) + dropdown('Time limit', 'limit', liveLimits.map(limitLabel))
+        ? dropdown('Resolution', 'resolution', liveResolutions)
         : dropdown('Resolution', 'resolution', resolutionsFor('edit'))) + '</div>' +
       check('consent', isLiveEdit() ? 'Everyone on camera agrees to be edited.' : 'I own this footage or have permission to edit it and the people in it.');
   } else if (selected === 'dramaads') {
@@ -608,7 +609,7 @@ function renderForm() {
   document.querySelector('.primary[type=submit]').disabled = playing ? false : disabled;
   $('reset').disabled = busy;
   // The edit itself can change during a live session.
-  if (playing) $('dynamicFields').querySelectorAll('[data-segment="source"],#resolution,#limit,[data-field="consent"]').forEach(el => el.disabled = true);
+  if (playing) $('dynamicFields').querySelectorAll('[data-segment="source"],#resolution,[data-field="consent"]').forEach(el => el.disabled = true);
   else if (busy) $('dynamicFields').querySelectorAll('input,textarea,select,button').forEach(el => el.disabled = true);
   bindFields();
   renderEstimate();
@@ -689,7 +690,7 @@ function setFiles(key, incoming, multi) {
 
 function renderPreviewMeta() {
   $('previewAspect').textContent = selected === 'edit' ? (isLiveEdit() ? 'Live' : 'Original') : state().ratio || '16:9';
-  $('previewMeta').textContent = [state().resolution, isLiveEdit() ? state().limit + ' limit' : state().duration, state().ratio].filter(Boolean).join(' · ') || 'Video output';
+  $('previewMeta').textContent = [state().resolution, isLiveEdit() ? '' : state().duration, state().ratio].filter(Boolean).join(' · ') || 'Video output';
 }
 function renderPreview() {
   renderPreviewMeta();
@@ -779,13 +780,13 @@ function openReview() {
     ['Source', selected === 'video' || selected === 'edit' ? st.source : selected === 'avatar' ? st.speech : 'Reference media'],
     ['Editing type', st.effect],
     ['Resolution', st.resolution], ['Duration', selected === 'edit' && !isLiveEdit() ? clockTime(files().video[0].seconds) : st.duration],
-    ['Time limit', isLiveEdit() && st.limit],
+    ['Length', isLiveEdit() && 'Until you end it, up to 1 hour'], ['Price', isLiveEdit() && 'About ' + (cost / maxLiveSeconds * 60).toFixed(0) + ' credits a minute'],
     ['Aspect ratio', st.ratio], ['Sound', selected !== 'edit' && ((selected === 'avatar' || st.audio) ? 'On' : 'Off')],
-    ['Credit hold', 'Up to ' + cost.toLocaleString() + ' credits'],
+    ['Credit hold', isLiveEdit() ? Math.min(cost, Math.floor(wallet?.available ?? cost)).toLocaleString() + ' credits' : 'Up to ' + cost.toLocaleString() + ' credits'],
   ];
   $('review').innerHTML = detail.filter(x => x[1]).map(x => '<div><span>' + esc(x[0]) + '</span><strong>' + esc(x[1]) + '</strong></div>').join('');
   $('modalNote').textContent = isLiveEdit()
-    ? 'Your camera is sent to Vidu to be edited. Morphly holds the credits below and charges only for the time the edited picture plays.'
+    ? 'Your camera is sent to Vidu to be edited. Morphly holds enough credits for the longest session, charges only for the time the edited picture plays, and returns the rest when you end it.'
     : 'Confirm the details below. Generating holds credits from your wallet and charges only what the video costs.';
   $('confirmText').textContent = isLiveEdit() ? 'Start live edit' : mode().verb;
   $('modalBackdrop').hidden = false; $('closeModal').focus();
@@ -809,7 +810,7 @@ $('modalBackdrop').onclick = e => { if (e.target === $('modalBackdrop')) closeRe
 // user's choice carries across both pages and they read as one product.
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
-  $('theme').textContent = theme === 'dark' ? '☀' : '☾';
+  $('theme').textContent = theme === 'dark' ? '☀︎' : '☾';
 }
 $('theme').onclick = () => {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';

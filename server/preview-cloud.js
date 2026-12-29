@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypt
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
 import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoDurations, videoAspects,
-  studioReserveCredits, scriptSeconds, defaultCreditPrice, liveCredits, liveMarkup } from '../public/studio-pricing.js';
+  studioReserveCredits, scriptSeconds, defaultCreditPrice, liveCredits, liveMarkup,
+  maxLiveSeconds, minLiveSeconds, morphlyPerViduCredit } from '../public/studio-pricing.js';
 import { videoSeconds, videoProblem, maxVideoBytes } from '../public/studio-video.js';
 import { studioTool, studioEndpoint, studioTools, studioToolOrder, isStudioVideoTool } from '../public/studio-tools.js';
 import { createVidu, viduModels, viduSettled, viduVideo, viduCredits } from './vidu.js';
@@ -460,7 +461,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (run.mode === 'shortplay') return studioReserveCredits('shortplay', run.resolution,
       scriptSeconds(run.scriptContent, run.ttsSpeed), { creditPrice });
     if (run.mode === 'trending') return studioReserveCredits('trending', run.resolution, run.videoSeconds, { creditPrice });
-    if (run.mode === 'edit') return run.source === 'live' ? liveCredits(run.duration, creditPrice)
+    if (run.mode === 'edit') return run.source === 'live' ? liveCredits(maxLiveSeconds, creditPrice)
       : studioReserveCredits('edit', run.resolution, run.videoSeconds, { creditPrice });
     return null;
   }
@@ -524,7 +525,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const studio = Boolean(studioTool(run.mode));
     if (studio && !vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
     const creditPrice = studio ? await payments.creditPrice() : hosted ? undefined : await requestPrice();
-    const credits = studio ? studioReserveFor(run, creditPrice)
+    let credits = studio ? studioReserveFor(run, creditPrice)
       : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
       : creditsAt(activation ? activationCost : modes[run.mode].reserve, creditPrice);
     if (studio && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
@@ -573,6 +574,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         select greatest(available - referral_debit, 0) as available
         from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment}
       `;
+      // A live edit runs for as long as the wallet can pay, so hold what's there.
+      if (run.source === 'live' && Number(wallet?.available) >= liveCredits(minLiveSeconds, creditPrice)) {
+        credits = Math.min(credits, Math.floor(Number(wallet.available)));
+      }
       if (!wallet || Number(wallet.available) < credits) throw new PreviewError(402, 'There are not enough credits.');
       if (!activation) {
         await sql`
@@ -598,7 +603,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         insert into morphly_workspace.run_history(owner_id, thread_id, run_id, environment, prompt, attachment_name)
         values(${owner}, ${run.threadId}, ${id}, ${environment}, ${run.prompt}, ${attachmentLabel(run)})
       `;
-      return { id, created: true, creditPrice };
+      return { id, created: true, creditPrice, credits };
     });
   }
 
@@ -893,16 +898,17 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   // Live camera edits. The browser sends its camera to Vidu and plays back the edited picture; Morphly
-  // creates the session, ends it at the chosen limit, and charges for the time Vidu bills.
+  // creates the session, ends it when the held credits are used up, and charges for the time Vidu bills.
   async function startLive(owner, request) {
     const run = validateRun(await requestJson(request, imageRequestLimit));
     if (run.mode !== 'edit' || run.source !== 'live') throw new PreviewError(400, 'Choose a live camera edit.');
     if (!vidu || !hasModelAccess(owner)) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
     const claim = await reserve(owner, run, true);
     if (!claim.created) throw new PreviewError(409, 'This session has already started.');
+    const paidSeconds = Math.min(maxLiveSeconds, Math.floor(claim.credits / morphlyPerViduCredit(claim.creditPrice, liveMarkup)));
     await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
-        dispatch_input = ${sql.json({ mode: run.mode, live: true, resolution: run.resolution, duration: run.duration,
+        dispatch_input = ${sql.json({ mode: run.mode, live: true, resolution: run.resolution, duration: paidSeconds,
           creditPrice: claim.creditPrice, sentAt: Date.now() })}
       where id = ${claim.id} and status = 'reserved'
     `);
@@ -920,7 +926,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       update morphly_workspace.runs set status = 'submitted', provider_job_id = ${session.id}
       where id = ${claim.id} and status = 'dispatching'
     `);
-    const seconds = Math.min(run.duration, session.maxSeconds || run.duration);
+    const seconds = Math.min(paidSeconds, session.maxSeconds || paidSeconds);
     background(watchLive(owner, claim.id, seconds));
     return send({
       job: publicJob(await getRun(owner, claim.id)), wallet: await walletSnapshot(owner),
@@ -930,14 +936,29 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   // Follow a live session after the reply. The page normally ends it, but this holds the limit and
   // settles the credits even if the page is closed or altered. Setup can take a couple of minutes.
+  // This stops before the function's own 800-second limit, and checkLive follows a longer session.
   async function watchLive(owner, id, seconds) {
     const deadline = Date.now() + (seconds + 120) * 1000;
-    while (Date.now() < deadline + 30000) {
+    const finish = Math.min(deadline + 30000, Date.now() + 740_000);
+    while (Date.now() < finish) {
       await wait(5000);
       const row = await getRun(owner, id).catch(() => null);
       if (row && terminal.has(row.status)) return;
       if (row) await reconcileLive(row, Date.now() >= deadline).catch(() => {});
     }
+  }
+
+  // Check every live session. Runs once a minute.
+  async function checkLive() {
+    if (!vidu) return;
+    const rows = await database(sql => sql`
+      update morphly_workspace.runs set preview_polled_at = now()
+      where provider = 'vidu' and status = 'submitted' and dispatch_input->>'live' = 'true'
+        and (preview_polled_at is null or preview_polled_at < now() - interval '20 seconds')
+      returning *
+    `);
+    await Promise.allSettled(rows.map(row =>
+      reconcileLive(row, Date.now() - new Date(row.created_at).getTime() > (row.dispatch_input.duration + 120) * 1000)));
   }
 
   // Settle a live session that has ended, or end one that is past its limit.
@@ -1496,6 +1517,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   return {
+    checkLive,
     ...(codeTools && { tool: runTool }),
     webhook: (request, sandbox) => (sandbox ? sandboxPayments : payments).webhook(request),
     async readiness() {

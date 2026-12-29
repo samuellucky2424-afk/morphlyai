@@ -32,6 +32,7 @@ function studio({ rows = [], run, state = 'success', copy = true, session }) {
         if (text.includes('select owner_id as id, email')) {
           return values[0] === createHash('sha256').update('a'.repeat(64)).digest('hex') ? [account] : [];
         }
+        if (text.includes("dispatch_input->>'live' = 'true'")) return [run];
         if (text.includes("provider = 'vidu'")) return rows;
         if (text.includes('settle_run')) {
           // Like the database, only the first settlement counts.
@@ -143,4 +144,10 @@ test('the server ends a live edit that passes its limit, but not one inside it',
   await past.get('/api/jobs/' + randomUUID());
   assert.equal(past.hangups.length, 1);
   assert.equal(past.settled.length, 0);
+});
+
+test('the minute check ends live edits that are out of credits', async () => {
+  const past = liveStudio({ status: 'on_live', start_time: unix(121) });
+  assert.deepEqual(await (await past.get('/api/live-check')).json(), { ok: true });
+  assert.equal(past.hangups.length, 1);
 });

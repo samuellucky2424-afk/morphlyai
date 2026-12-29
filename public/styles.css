@@ -313,8 +313,11 @@ button { border: 0; background: transparent; }
 .dialog-heading p { margin: 7px 0 0; color: var(--muted); }
 .dialog h3 { margin: 22px 0 8px; font-size: 14px; }
 .wallet-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
-.wallet-total { display: grid; gap: 5px; padding: 12px 9px; border-radius: 11px; background: var(--soft); color: var(--muted); }
-.wallet-total strong { color: var(--ink); font-size: 19px; }
+.wallet-total { display: grid; gap: 5px; min-width: 0; padding: 12px 9px; border-radius: 11px; background: var(--soft); color: var(--muted); }
+/* Credit amounts can be long (many decimal places); size them to the tile and let them wrap rather
+   than overflow, so the wallet stays readable from narrow phones up to wide screens. */
+.wallet-total span { overflow-wrap: anywhere; }
+.wallet-total strong { color: var(--ink); font-size: clamp(15px, 4.2vw, 19px); overflow-wrap: anywhere; }
 .wallet-dialog { width: min(calc(100% - 24px), 650px); }
 .settings-list { display: grid; grid-template-columns: 1fr minmax(110px, 1fr); align-items: center; gap: 10px; }
 .settings-list select { padding: 6px 8px; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; }
@@ -454,6 +457,10 @@ button { border: 0; background: transparent; }
 }
 
 @media (max-width: 560px) {
+  /* Give the wallet dialog and its stat tiles more room on small phones so credit amounts fit. */
+  .wallet-dialog { padding: 18px; }
+  .wallet-totals { gap: 6px; }
+  .wallet-total { padding: 11px 8px; }
   .code-files { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .file-list { display: flex; padding: 6px; border-right: 0; border-bottom: 1px solid var(--line); }
   .file-list p { display: none; }

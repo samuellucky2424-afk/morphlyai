@@ -24,6 +24,7 @@ export async function prepareLive() {
 }
 
 // Join a session. onPicture fires when the edited picture starts and onEnd once, with a reason.
+// onEnd's report lists the steps the connection reached, to explain a session that never showed a picture.
 // Returns { apply(edit), end(reason), recording } where recording resolves to a video Blob or null.
 export function joinLive({ Engine, session, output, preview, onPicture, onEnd }) {
   const engine = Engine.getInstance();
@@ -32,6 +33,9 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
   const chunks = [];
   let sequence = 1, ready = false, ended = false, recorder = null, retry, playing = false;
   let saved;
+  const began = Date.now(), steps = [];
+  const step = name => { if (steps.length < 30) steps.push(Math.round((Date.now() - began) / 1000) + 's ' + name); };
+  const problem = error => [error?.code, error?.message || error?.reason || error?.name].filter(Boolean).join(' ') || 'unknown';
   const recording = new Promise(resolve => { saved = resolve; });
   const starting = setTimeout(() => end('timeout'), startTimeout);
 
@@ -43,13 +47,14 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
     socket.send(JSON.stringify({ type, live_id: session.id, conn_id: connection, seq_id: sequence, payload }));
     return sequence++;
   };
-  socket.addEventListener('open', () => send(1, { conn_init: { version: 1 } }));
-  socket.addEventListener('close', () => end('disconnected'));
+  socket.addEventListener('open', () => { step('control open'); send(1, { conn_init: { version: 1 } }); });
+  socket.addEventListener('close', event => { step('control closed ' + event.code); end('disconnected'); });
   socket.addEventListener('message', event => {
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
     const started = message.payload?.conn_init_ack;
     if (message.type === 2 && started) {
+      step('editor ' + (started.success === true ? 'ready' : started.error_code));
       if (started.success === true) ready = true;
       // The editor takes a moment to be ready.
       else if (started.error_code === 'NOT_READY') retry = setTimeout(() => send(1, { conn_init: { version: 1 } }), 2500);
@@ -58,15 +63,21 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
       changes.get(Number(message.seq_id))?.(message.payload.msg.success === true);
       changes.delete(Number(message.seq_id));
     } else if (message.type === 6) {
+      step('hung up ' + message.payload?.hangup?.hangup_reason);
       end(message.payload?.hangup?.hangup_reason === 'audit_violation' ? 'audit' : 'closed');
     }
   });
 
+  engine.on('connectionStatusChange', (status, reason) => step('room ' + status + ' ' + reason));
+  engine.on('videoPublishStateChanged', (before, now) => step('sending ' + now));
+  engine.on('localDeviceException', (device, code, message) => step('camera problem ' + code + ' ' + message));
+  engine.on('occurError', (code, message) => step('room problem ' + code + ' ' + message));
   engine.on('videoSubscribeStateChanged', (user, before, now) => {
+    if (user === session.renderUid) step('receiving ' + now);
     // Everything in the room is visible here, including this camera. Show only the edited picture.
     if (user === session.renderUid && now === subscribed) engine.setRemoteViewConfig(output, user, camera);
   });
-  engine.on('bye', () => end('closed'));
+  engine.on('bye', code => { step('room ended ' + code); end('closed'); });
   output.addEventListener('playing', () => {
     if (playing || ended) return;
     playing = true;
@@ -75,7 +86,7 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
     onPicture();
   });
 
-  join().catch(() => end('failed'));
+  join().catch(error => { step('stopped: ' + problem(error)); end('failed'); });
   async function join() {
     engine.setChannelProfile('communication');
     // Vidu edits only the picture, so the microphone stays off.
@@ -83,9 +94,12 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
     engine.setDefaultSubscribeAllRemoteAudioStreams(false);
     await engine.setLocalViewConfig(preview, camera);
     await engine.startPreview();
+    step('camera on');
     if (ended) return;
     await engine.joinChannel(session.rtc.token, session.rtc.userId);
+    step('joined');
     if (!ended) await engine.publishLocalVideoStream(true);
+    step('camera shared');
   }
 
   function record() {
@@ -130,7 +144,8 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
       await engine.leaveChannel().catch(() => {});
       await engine.destroy();
     });
-    onEnd({ reason, told, played: playing });
+    step('ended ' + reason);
+    onEnd({ reason, told, played: playing, report: steps.join('; ') });
   }
 
   return { apply, end, recording };

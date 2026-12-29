@@ -981,6 +981,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     // The bill can follow a little after the session ends.
     if (!cost && started && Date.now() < Number(session.end_time) * 1000 + 60000) return;
     if (!cost) {
+      console.error('Morphly live edit ended unbilled: ' + String(session.close_reason || 'none').replace(/\W/g, '').slice(0, 40) + (started ? ' after starting' : ' before starting'));
       await settle(row.id, 'failed', 0, { live: true, code: 'live-' + String(session.close_reason || 'ended').slice(0, 40),
         error: (session.close_reason === 'audit_violation' ? 'The live edit didn’t pass the content check.'
           : 'The live session ended before editing started.') + ' Your reserved credits were returned.' });
@@ -1613,7 +1614,11 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (live && route === 'live' && request.method === 'POST') return startLive(account.id, request);
       const match = /^jobs\/([a-f0-9-]+)(\/cancel)?$/i.exec(route);
       if (match && uuid.test(match[1]) && request.method === (match[2] ? 'POST' : 'GET')) {
-        return inspect(account.id, match[1], Boolean(match[2]));
+        const report = match[2] && live ? (await requestJson(request, 8192).catch(() => null))?.report : null;
+        const reply = await inspect(account.id, match[1], Boolean(match[2]));
+        // Written by the page, so keep it to one short plain line.
+        if (typeof report === 'string') console.error('Morphly live edit had no picture: ' + report.replace(/[^\w :;.,-]/g, '').slice(0, 1500));
+        return reply;
       }
       throw new PreviewError(404, 'Endpoint unavailable.');
     },

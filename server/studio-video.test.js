@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { videoProblem, videoSeconds } from '../public/studio-video.js';
@@ -13,6 +14,18 @@ test('only the studio page can connect to regional Alibaba video hosts', async (
   assert.deepEqual(rules.filter(({ connections }) => connections.some(host => host.includes('alivecdn.com'))), [studio]);
   assert.ok(studio.connections.includes('https://*.alivecdn.com'));
   assert.ok(!studio.connections.some(host => ['*', 'https:', 'wss:'].includes(host)));
+});
+
+test('studio HTML is versioned with the enforced policy and stays out of the browser cache', async () => {
+  const [config, html] = await Promise.all([
+    readFile(new URL('../vercel.json', import.meta.url), 'utf8'),
+    readFile(new URL('../public/studio.html', import.meta.url), 'utf8'),
+  ]);
+  const studio = JSON.parse(config).headers.find(rule => rule.source === '/:path(studio|studio\\.html)');
+  const policy = studio.headers.find(header => header.key === 'Content-Security-Policy').value;
+  const version = createHash('sha256').update(policy).digest('hex');
+  assert.ok(html.includes('<meta name="morphly-studio-policy" content="' + version + '">'));
+  assert.equal(studio.headers.find(header => header.key === 'Cache-Control').value, 'private, no-store');
 });
 
 const box = (type, body) => {

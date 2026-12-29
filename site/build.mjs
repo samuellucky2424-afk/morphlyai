@@ -1,4 +1,5 @@
-import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { features } from './pages.mjs';
@@ -205,9 +206,24 @@ const robots = [
   'Sitemap: ' + origin + '/sitemap.xml',
 ].join('\n') + '\n';
 
+const [vercelConfig, studioTemplate] = await Promise.all([
+  readFile(new URL('../vercel.json', import.meta.url), 'utf8'),
+  readFile(new URL('../public/studio.html', import.meta.url), 'utf8'),
+]);
+const studioPolicy = JSON.parse(vercelConfig).headers
+  .find(rule => rule.source === '/:path(studio|studio\\.html)')
+  ?.headers.find(header => header.key === 'Content-Security-Policy')?.value;
+if (!studioPolicy) throw new Error('Creative Studio is missing its Content-Security-Policy.');
+// Vercel can omit CSP from a 304. Change the HTML validator whenever the Studio policy changes.
+const studioPolicyHash = createHash('sha256').update(studioPolicy).digest('hex');
+const studioPolicyMarker = /(<meta name="morphly-studio-policy" content=")[^"]*(")/;
+if (!studioPolicyMarker.test(studioTemplate)) throw new Error('Creative Studio is missing its policy marker.');
+const studioHtml = studioTemplate.replace(studioPolicyMarker, (_, before, after) => before + studioPolicyHash + after);
+
 await mkdir(output, { recursive: true });
 await Promise.all([
   ...pages.map(page => writeFile(resolve(output, page.file), page.html)),
+  writeFile(resolve(output, 'studio.html'), studioHtml),
   writeFile(resolve(output, 'robots.txt'), robots),
   writeFile(resolve(output, 'sitemap.xml'), sitemap),
   copyFile(new URL('../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', import.meta.url),

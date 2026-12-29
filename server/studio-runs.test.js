@@ -19,6 +19,7 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
   const queries = [];
   const settled = [];
   const hangups = [];
+  let playbackReported = false;
   class Socket extends EventTarget {
     constructor(url) { super(); hangups.push(url); queueMicrotask(() => this.dispatchEvent(new Event('close'))); }
     close() {}
@@ -31,6 +32,11 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
         queries.push({ text, values });
         if (text.includes('select owner_id as id, email')) {
           return values[0] === createHash('sha256').update('a'.repeat(64)).digest('hex') ? [account] : [];
+        }
+        if (text.includes("'{playbackReported}'")) {
+          if (playbackReported || run?.id !== values[0] || run.owner_id !== values[1]) return [];
+          playbackReported = true;
+          return [{ id: run.id }];
         }
         if (text.includes("dispatch_input->>'live' = 'true'")) return [run];
         if (text.includes('from morphly_workspace.run_history h join morphly_workspace.conversations c')) {
@@ -133,6 +139,23 @@ function liveStudio(session, { created = hours(0), input = {} } = {}) {
   return studio({ session, run: { ...submitted(created), mode: 'edit', provider_job_id: '123', reserved: 179,
     dispatch_input: { mode: 'edit', live: true, resolution: '720p', duration: 120, creditPrice: 1400, ...input } } });
 }
+
+test('live playback reports validate frame dimensions and log once for the owner', async t => {
+  const log = t.mock.method(console, 'info', () => {});
+  const run = submitted(hours(0));
+  const { post, queries } = studio({ run });
+  const dimensions = { width: 1280, height: 720 };
+  const path = '/api/studio/live-playback';
+  assert.equal((await post(path, { id: run.id, width: 0, height: 720 })).status, 400);
+  await post(path, { id: randomUUID(), ...dimensions });
+  assert.equal(log.mock.callCount(), 0);
+  assert.equal((await post(path, { id: run.id, ...dimensions })).status, 200);
+  assert.equal((await post(path, { id: run.id, ...dimensions })).status, 200);
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(log.mock.calls[0].arguments[0], /camera published and edited video played \(1280x720\)/);
+  assert.ok(queries.some(query => query.text.includes("'{playbackReported}'") &&
+    query.text.includes("owner_id = ? and environment = 'live'")));
+});
 const unix = secondsAgo => String(Math.floor(Date.now() / 1000) - secondsAgo);
 
 test('a live edit is charged 3x what the provider billed, up to its hold', async () => {

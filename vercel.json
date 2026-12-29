@@ -65,6 +65,7 @@
     { "source": "/api/prices", "destination": "/api/gateway?route=prices" },
     { "source": "/api/studio/creations", "destination": "/api/gateway?route=studio/creations" },
     { "source": "/api/studio/upload", "destination": "/api/gateway?route=studio/upload" },
+    { "source": "/api/studio/live-playback", "destination": "/api/gateway?route=studio/live-playback" },
     { "source": "/api/memory", "destination": "/api/gateway?route=memory" }
   ],
   "functions": { "api/gateway.js": { "maxDuration": 60 }, "api/live.js": { "maxDuration": 800 }, "api/live-check.js": { "maxDuration": 60 } },

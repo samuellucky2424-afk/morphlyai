@@ -6,7 +6,7 @@
 import { studioTools, studioToolOrder, isStudioVideoTool } from './studio-tools.js';
 import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem, liveCredits, liveResolutions, maxLiveSeconds, minLiveSeconds } from './studio-pricing.js';
 import { videoSeconds, videoProblem, maxVideoBytes } from './studio-video.js';
-import { prepareLive, joinLive } from './studio-live.js';
+import { prepareLive, joinLive, liveFullscreen } from './studio-live.js';
 import { audioSeconds } from './studio-audio.js';
 
 // Short Drama Ads accepts these exact durations (seconds); the gateway validates the same set.
@@ -384,10 +384,13 @@ async function goLive() {
   renderForm();
   $('outputHint').textContent = 'Starting your camera…';
   $('downloadVideo').hidden = true;
-  $('previewStage').innerHTML = '<div class="live-stage"><video id="liveOutput" autoplay playsinline muted></video>' +
+  $('previewStage').innerHTML = '<div class="live-stage" id="liveStage"><video id="liveOutput" autoplay playsinline muted></video>' +
     '<div class="live-wait" id="liveWait"><strong>Connecting…</strong><p>This can take up to a minute. You aren’t charged until the edited picture starts.</p></div>' +
     '<video id="livePreview" class="live-self" autoplay playsinline muted aria-label="Your camera"></video>' +
-    '<div class="live-bar"><span id="liveTime" role="timer">Connecting</span><button type="button" id="liveEnd">End session</button></div></div>';
+    '<div class="live-bar"><span id="liveTime" role="timer">Connecting</span><div class="live-actions">' +
+    '<button type="button" id="liveFullscreen" aria-controls="liveStage" hidden>Fullscreen</button>' +
+    '<button type="button" id="liveEnd">End session</button></div></div></div>';
+  const resetFullscreen = liveFullscreen($('liveStage'), $('liveFullscreen'));
   $('previewStage').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   let clock, limit, jobId = null;
   try {
@@ -398,9 +401,13 @@ async function goLive() {
     const outcome = await new Promise(resolve => {
       let startedAt = 0;
       const session = joinLive({ Engine, session: result.live, output: $('liveOutput'), preview: $('livePreview'), onEnd: resolve,
+        onPlaybackVerified(dimensions) {
+          void api('studio/live-playback', { id: jobId, ...dimensions }).catch(() => {});
+        },
         onPicture() {
           startedAt = Date.now();
           $('liveWait').hidden = true;
+          $('liveFullscreen').hidden = false;
           $('outputHint').textContent = 'You’re live. Change the edit at any time.';
           const tick = () => {
             const seconds = Math.floor((Date.now() - startedAt) / 1000);
@@ -416,7 +423,8 @@ async function goLive() {
       renderForm();
     });
     clearInterval(clock);
-    $('liveTime').textContent = 'Ending…'; $('liveEnd').hidden = true;
+    resetFullscreen();
+    $('liveTime').textContent = 'Ending…'; $('liveEnd').hidden = true; $('liveFullscreen').hidden = true;
     const recording = await liveSession.recording;
     liveSession = null;
     // If the page couldn't tell Vidu to stop, the server does. It also logs why no picture came.
@@ -436,6 +444,7 @@ async function goLive() {
     toast(error.status || !jobId ? error.message : 'Connection interrupted. Unused credits are returned when the session ends.');
     if (!lastOutput) renderPreview();
   } finally {
+    resetFullscreen();
     clearInterval(clock);
     busy = false; liveSession = null;
     if (following === jobId) following = null;

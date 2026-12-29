@@ -2,18 +2,18 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
-import { joinLive } from '../public/studio-live.js';
+import { joinLive, liveFullscreen } from '../public/studio-live.js';
 
 function liveFixture(t) {
   const calls = [];
   const document = new EventTarget();
   const output = new EventTarget();
   const preview = new EventTarget();
-  let socket;
+  const sockets = [];
   class Socket extends EventTarget {
     static OPEN = 1;
     readyState = Socket.OPEN;
-    constructor() { super(); socket = this; }
+    constructor(url) { super(); sockets.push(this); this.url = url; }
     send(message) { calls.push(['message', JSON.parse(message).type]); }
     close() {}
     editorReady() {
@@ -38,10 +38,11 @@ function liveFixture(t) {
     session: { id: '123', secret: 'secret', renderUid: 'edited', rtc: { token: 'test-token', userId: 'camera' } },
     output, preview,
     onPicture: () => calls.push(['playing']),
+    onPlaybackVerified: dimensions => calls.push(['playback verified', dimensions]),
     onEnd: report => { outcome = report; },
   });
   t.after(() => live.end('test'));
-  return { live, socket, document, output, engine, calls, outcome: () => outcome };
+  return { live, socket: sockets[0], sockets, document, output, engine, calls, outcome: () => outcome };
 }
 
 test('starts the microphone-free publisher after Vidu is ready and the RTC room has joined', async t => {
@@ -62,9 +63,51 @@ test('starts the microphone-free publisher after Vidu is ready and the RTC room 
     ['setRemoteViewConfig', output, 'edited', 1],
   ]);
   output.dispatchEvent(new Event('playing'));
+  assert.ok(!calls.some(([name]) => name === 'playback verified'));
+  Object.assign(output, { videoWidth: 1280, videoHeight: 720 });
+  output.dispatchEvent(new Event('resize'));
+  output.dispatchEvent(new Event('resize'));
+  assert.deepEqual(calls.filter(([name]) => name === 'playback verified'), [
+    ['playback verified', { width: 1280, height: 720 }],
+  ]);
   live.end('user');
   assert.equal(outcome().played, true);
   assert.match(outcome().report, /camera published/);
+});
+
+test('an unopened control failure retries within the same session, up to three attempts', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { calls, sockets, outcome } = liveFixture(t);
+  const disconnect = socket => socket.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+  disconnect(sockets[0]);
+  t.mock.timers.tick(750);
+  disconnect(sockets[1]);
+  t.mock.timers.tick(1500);
+  assert.equal(sockets.length, 3);
+  assert.equal(new Set(sockets.map(socket => new URL(socket.url).pathname)).size, 1);
+  assert.equal(new Set(sockets.map(socket => new URL(socket.url).searchParams.get('conn_id'))).size, 3);
+  disconnect(sockets[2]);
+  t.mock.timers.tick(5000);
+  assert.equal(sockets.length, 3);
+  assert.equal(outcome().reason, 'disconnected');
+  assert.ok(!calls.some(([name]) => name === 'joinChannel'));
+});
+
+test('fullscreen fallback expands the same playing stage and Escape restores it', t => {
+  const document = new EventTarget();
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
+  t.after(() => { delete globalThis.document; });
+  const classes = new Set();
+  const stage = { classList: { add: value => classes.add(value), remove: value => classes.delete(value) } };
+  const button = new EventTarget();
+  const cleanup = liveFullscreen(stage, button);
+  button.dispatchEvent(new Event('click'));
+  assert.equal(classes.has('is-expanded'), true);
+  assert.equal(button.textContent, 'Exit fullscreen');
+  document.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  assert.equal(classes.has('is-expanded'), false);
+  assert.equal(button.textContent, 'Fullscreen');
+  cleanup();
 });
 
 test('a failed run reports regional media origins without signed URLs or repeated blocks', async t => {

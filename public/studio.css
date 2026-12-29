@@ -47,3 +47,13 @@ body::before { display: none !important; }
 .live-bar span { padding: 7px 12px; border-radius: 999px; background: #14130fcc; font-size: 13px; font-variant-numeric: tabular-nums; }
 .live-bar button { min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: #b3392c; color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; }
 .live-bar button:hover { background: #982d22; }
+.live-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.live-bar #liveFullscreen { background: #2c2924; }
+.live-bar #liveFullscreen:hover { background: #494339; }
+.live-stage:fullscreen { width: 100%; height: 100%; }
+.live-stage.is-expanded { position: fixed; inset: 0; z-index: 1000; width: 100%; height: 100%; }
+.live-stage:fullscreen .live-bar, .live-stage.is-expanded .live-bar {
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: max(12px, env(safe-area-inset-left));
+}

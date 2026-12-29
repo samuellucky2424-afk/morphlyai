@@ -934,6 +934,24 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }, 201);
   }
 
+  async function reportLivePlayback(owner, request) {
+    const { id, width, height } = await requestJson(request, 1024) ?? {};
+    if (typeof id !== 'string' || !uuid.test(id) ||
+        ![width, height].every(size => Number.isInteger(size) && size > 0 && size <= 8192)) {
+      throw new PreviewError(400, 'Invalid live playback report.');
+    }
+    const [run] = await database(sql => sql`
+      update morphly_workspace.runs
+      set dispatch_input = jsonb_set(dispatch_input, '{playbackReported}', 'true'::jsonb)
+      where id = ${id} and owner_id = ${owner} and environment = 'live' and provider = 'vidu'
+        and status = 'submitted' and dispatch_input->>'live' = 'true'
+        and dispatch_input->>'playbackReported' is distinct from 'true'
+      returning id
+    `);
+    if (run) console.info('Morphly live edit camera published and edited video played (' + width + 'x' + height + ')');
+    return send({ ok: true });
+  }
+
   // Follow a live session after the reply. The page normally ends it, but this holds the limit and
   // settles the credits even if the page is closed or altered. Setup can take a couple of minutes.
   // This stops before the function's own 800-second limit, and checkLive follows a longer session.
@@ -1611,6 +1629,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (route === 'jobs' && request.method === 'POST') return start(account.id, validateRun(await requestJson(request, imageRequestLimit)), request.signal);
       if (route === 'studio/creations' && request.method === 'GET') return listCreations(account.id);
       if (live && route === 'studio/upload' && request.method === 'POST') return uploadSource(account.id, request);
+      if (live && route === 'studio/live-playback' && request.method === 'POST') return reportLivePlayback(account.id, request);
       if (live && route === 'live' && request.method === 'POST') return startLive(account.id, request);
       const match = /^jobs\/([a-f0-9-]+)(\/cancel)?$/i.exec(route);
       if (match && uuid.test(match[1]) && request.method === (match[2] ? 'POST' : 'GET')) {

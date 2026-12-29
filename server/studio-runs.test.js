@@ -9,7 +9,7 @@ const cookie = '__Host-morphly-preview=' + 'a'.repeat(64);
 const account = { id: randomUUID(), email: 'member@example.test' };
 const hours = count => new Date(Date.now() - count * 3_600_000);
 
-function studio({ rows = [], run, state = 'success', copy = true }) {
+function studio({ rows = [], run, state = 'success', copy = true, session }) {
   const env = {
     MORPHLY_ORIGIN: origin, MORPHLY_LIVE: '1', MORPHLY_TEXT_PROVIDER: 'runpod', MORPHLY_ACTIVATION_CREDITS: '24',
     SUPABASE_URL: 'https://morphly-test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'fixture', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
@@ -18,8 +18,13 @@ function studio({ rows = [], run, state = 'success', copy = true }) {
   };
   const queries = [];
   const settled = [];
+  const hangups = [];
+  class Socket extends EventTarget {
+    constructor(url) { super(); hangups.push(url); queueMicrotask(() => this.dispatchEvent(new Event('close'))); }
+    close() {}
+  }
   const cloud = createPreviewCloud({
-    env,
+    env, Socket,
     makePool: () => ({ async begin(work) {
       const sql = async (parts, ...values) => {
         const text = parts.join('?');
@@ -46,12 +51,13 @@ function studio({ rows = [], run, state = 'success', copy = true }) {
     async transport(url) {
       const { hostname, pathname } = new URL(url);
       if (pathname.includes('/storage/')) return Response.json({});
+      if (pathname.startsWith('/live/v1/lives/')) return Response.json({ live: session });
       if (hostname === 'cdn.example.test') return new Response('video', { status: copy ? 200 : 403 });
       return Response.json({ state, credits: 10, creations: [{ url: 'https://cdn.example.test/v.mp4' }] });
     },
   });
   const handle = createPreviewHandler({ env, cloud });
-  return { settled, queries, get: (path, headers = { cookie }) => handle(new Request(origin + path, { headers })) };
+  return { settled, queries, hangups, get: (path, headers = { cookie }) => handle(new Request(origin + path, { headers })) };
 }
 
 const submitted = createdAt => ({
@@ -100,4 +106,41 @@ test('a video that never finishes, or whose link expired, is refunded', async ()
   const recent = studio({ run: submitted(new Date()), state: 'processing' });
   assert.equal((await (await recent.get('/api/jobs/' + randomUUID())).json()).job.status, 'pending');
   assert.equal(recent.settled.length, 0);
+});
+
+function liveStudio(session, { created = hours(0), input = {} } = {}) {
+  return studio({ session, run: { ...submitted(created), mode: 'edit', provider_job_id: '123', reserved: 179,
+    dispatch_input: { mode: 'edit', live: true, resolution: '720p', duration: 120, creditPrice: 1400, ...input } } });
+}
+const unix = secondsAgo => String(Math.floor(Date.now() / 1000) - secondsAgo);
+
+test('a live edit is charged 3x what the provider billed, up to its hold', async () => {
+  const ended = { status: 'ended', start_time: unix(60), end_time: unix(10), close_reason: 'user_end' };
+  const normal = liveStudio({ ...ended, billed_seconds: 45, credits_cost: 45 });
+  const { job } = await (await normal.get('/api/jobs/' + randomUUID())).json();
+  assert.deepEqual([job.status, normal.settled[0].credits, job.output.live, job.output.duration], ['complete', 67, true, 45]);
+
+  const over = liveStudio({ ...ended, billed_seconds: 400, credits_cost: 400 });
+  await over.get('/api/jobs/' + randomUUID());
+  assert.equal(over.settled[0].credits, 179);
+});
+
+test('a live edit that never started is refunded, but a late bill is waited for', async () => {
+  const unused = liveStudio({ status: 'ended', start_time: '0', end_time: unix(5), billed_seconds: 0, close_reason: 'client_disconnect_before_ready' });
+  await unused.get('/api/jobs/' + randomUUID());
+  assert.deepEqual([unused.settled[0].status, unused.settled[0].credits], ['failed', 0]);
+
+  const late = liveStudio({ status: 'ended', start_time: unix(60), end_time: unix(5), billed_seconds: 0 });
+  assert.equal((await (await late.get('/api/jobs/' + randomUUID())).json()).job.status, 'pending');
+  assert.equal(late.settled.length, 0);
+});
+
+test('the server ends a live edit that passes its limit, but not one inside it', async () => {
+  const inside = liveStudio({ status: 'on_live', start_time: unix(60) });
+  await inside.get('/api/jobs/' + randomUUID());
+  assert.equal(inside.hangups.length, 0);
+  const past = liveStudio({ status: 'on_live', start_time: unix(121) });
+  await past.get('/api/jobs/' + randomUUID());
+  assert.equal(past.hangups.length, 1);
+  assert.equal(past.settled.length, 0);
 });

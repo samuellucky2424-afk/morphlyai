@@ -1,3 +1,4 @@
+import { defaultCreditPrice } from '../public/studio-pricing.js';
 import { findPart, iconNames, pageLayouts, pageOutline, pageStyles, palettes, parsePage, partLabel, partOutline } from '../public/artifact.js';
 import { researchStages } from '../public/modes.js';
 
@@ -39,13 +40,19 @@ export function usageTokens(output) {
 // so 1 credit = $0.010086. Output assumes ~35 tok/s generation, input (prefill) ~450 tok/s.
 const tokenCreditRate = { input: 0.000246, output: 0.003163 };
 
+// Amounts in this file and public/modes.js are for a credit price of 14 NGN. This converts one to the
+// price set in the admin app (in kobo), so a request keeps the same naira cost.
+export function creditsAt(amount, creditPrice = defaultCreditPrice) {
+  return Math.max(1, Math.ceil(Number((amount * defaultCreditPrice / creditPrice).toFixed(6))));
+}
+
 // Credits to charge for one completed request. Falls back to the fixed mode price when the worker
 // reported no token counts, charges at least 1 credit, and never exceeds the reserved hold —
 // settle_run rejects a charge above the reservation, so the reserve is the most a request can cost.
-export function tokenCharge({ input, output }, fallback, cap) {
-  if (input == null && output == null) return Math.min(fallback, cap);
+export function tokenCharge({ input, output }, fallback, cap, creditPrice) {
+  if (input == null && output == null) return Math.min(creditsAt(fallback, creditPrice), cap);
   const raw = (input ?? 0) * tokenCreditRate.input + (output ?? 0) * tokenCreditRate.output;
-  return Math.min(Math.max(1, Math.ceil(raw)), cap);
+  return Math.min(creditsAt(raw, creditPrice), cap);
 }
 
 const imageFailures = new Map([

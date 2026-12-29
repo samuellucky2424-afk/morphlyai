@@ -37,12 +37,13 @@ export function createPayments({ env, environment, database, transport, abuseSec
     ? createBachs({ ...config, appOrigin: env.MORPHLY_CUSTOM_ORIGIN }) : null;
   const enabled = Boolean(env.MORPHLY_BACHS_CHECKOUT === '1' && bachs && (topUp || fixedPack));
 
-  // The price set in the admin app replaces the one in the server settings.
-  async function currentTopUp() {
+  // The price set in the admin app replaces the one in the server settings. Pass a date for the price then.
+  async function currentTopUp(at = null) {
     if (topUp?.currency !== 'NGN') return topUp;
     try {
       const [price] = await database(sql => sql`
-        select minor_per_credit from morphly_workspace.credit_prices where currency = 'NGN' order by id desc limit 1
+        select minor_per_credit from morphly_workspace.credit_prices where currency = 'NGN'
+          and (${at}::timestamptz is null or created_at <= ${at}) order by id desc limit 1
       `);
       return price ? { currency, minorPerCredit: Number(price.minor_per_credit) } : topUp;
     } catch (error) {
@@ -56,9 +57,9 @@ export function createPayments({ env, environment, database, transport, abuseSec
     pack: enabled && !topUp ? fixedPack : null,
     topUp: async () => enabled ? currentTopUp() : null,
 
-    // Kobo per credit, which sets how many credits a Creative Studio video costs.
-    async creditPrice() {
-      const current = await currentTopUp();
+    // Kobo per credit, which sets how many credits everything costs.
+    async creditPrice(at) {
+      const current = await currentTopUp(at);
       if (!current) return defaultCreditPrice;
       return current.currency === 'NGN' ? current.minorPerCredit : current.minorPerCredit * ngnPerUsd;
     },

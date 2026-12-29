@@ -417,3 +417,14 @@ test('tokenCharge bills per token, floors at 1, falls back, and caps at the rese
   // a huge reply can never exceed the reserved hold
   assert.equal(tokenCharge({ input: 0, output: 100000 }, 8, 20), 20);
 });
+
+test('credit costs follow the credit price, so a request keeps its naira cost', async () => {
+  const { creditsAt } = await import('./inference.js');
+  assert.deepEqual([700, 1400, 2800, 3000].map(price => creditsAt(20, price)), [40, 20, 10, 10]);
+  assert.equal(creditsAt(8), 8);
+  assert.equal(creditsAt(1, 100000), 1);
+  assert.equal(tokenCharge({ input: 0, output: 10000 }, 8, 100, 1400), 32);
+  assert.equal(tokenCharge({ input: 0, output: 10000 }, 8, 100, 2800), 16);
+  assert.equal(tokenCharge({ input: 0, output: 10000 }, 8, 10, 2800), 10);
+  assert.equal(tokenCharge({ input: null, output: null }, 8, 40, 2800), 4);
+});

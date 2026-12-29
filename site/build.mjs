@@ -2,8 +2,6 @@ import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { features } from './pages.mjs';
-import { topUpCreditStops } from '../public/credits.js';
-import { modes } from '../public/modes.js';
 
 const origin = 'https://ai.morphly.fun';
 const homePath = '/welcome';
@@ -25,22 +23,8 @@ const clarityId = /^[a-z0-9]{5,24}$/i.test(env.MORPHLY_CLARITY_PROJECT_ID ?? '')
 const reviewsUrl = /^https:\/\/(?:www\.)?trustpilot\.com\/review\/[a-z0-9.-]+\/?$/i.test(env.MORPHLY_TRUSTPILOT_URL ?? '')
   ? env.MORPHLY_TRUSTPILOT_URL
   : null;
-const minimumCredits = topUpCreditStops[0];
-const rate = Number(env.BACHS_TOPUP_MINOR_PER_CREDIT);
-const priceMinor = rate * minimumCredits;
-const startingPrice = env.MORPHLY_BACHS_CHECKOUT === '1' && ['USD', 'NGN'].includes(env.BACHS_TOPUP_CURRENCY) &&
-  Number.isSafeInteger(rate) && rate > 0 && Number.isSafeInteger(priceMinor)
-  ? new Intl.NumberFormat('en', {
-    style: 'currency', currency: env.BACHS_TOPUP_CURRENCY, currencyDisplay: 'narrowSymbol',
-  }).format(priceMinor / 100)
-  : null;
-const activationCredits = Number(env.MORPHLY_ACTIVATION_CREDITS);
-const textPricing = env.MORPHLY_TEXT_PROVIDER === 'experiential'
-  ? '<li><h3>Pick a response quality</h3><p>The quality setting changes the model and response budget. Text usage is billed by token.</p></li>'
-  : '<li><h3>See the cost of a reply</h3><p>' +
-    Object.values(modes).filter(mode => mode.charge && !mode.limited).map(mode => mode.label + ' costs ' + mode.charge + ' credits').join(', ') +
-    ' per completed request.' + (Number.isSafeInteger(activationCredits) && activationCredits > 0
-      ? ' Starting the model costs ' + activationCredits + ' credits once it is ready.' : '') + '</p></li>';
+// Prices come from the admin app, so /pricing.js fills them in when the page opens.
+const textPricing = `<li><h3>See the cost of a reply</h3><p>Morphly shows the most a request can cost before you send it, and charges for what it uses.<span id="request-prices"></span></p></li>`;
 
 function workspaceLink(mode) {
   return mode ? workspace + '?mode=' + mode : workspace;
@@ -73,6 +57,7 @@ function frame({ path, title, description, body }) {
   <link rel="stylesheet" href="/marketing.css">
   ${clarityId ? `<meta name="morphly-clarity-project" content="${clarityId}">
   <script src="/marketing.js" defer></script>` : ''}
+  ${path === '/pricing' ? '<script src="/pricing.js" type="module"></script>' : ''}
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -186,7 +171,7 @@ const pricing = frame({
     <p>Morphly uses a pay-as-you-go wallet. Eligible new accounts receive 100 free credits and can top up when needed.</p>
     <a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗</span></a></div>
     <aside class="prompt-example"><h2>Top up your way</h2>
-    ${startingPrice ? `<p class="starting-price"><strong>${escape(startingPrice)}</strong> for ${minimumCredits} credits</p>` : ''}
+    <p class="starting-price" id="starting-price" hidden></p>
     <p>Choose an amount in your wallet to see how many credits it buys. Bachs shows the total and any processing fee before payment.</p></aside>
   </section>
   <section class="section"><h2>How credits work</h2>

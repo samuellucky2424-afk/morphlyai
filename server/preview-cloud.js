@@ -2,11 +2,12 @@ import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypt
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
 import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoDurations, videoAspects,
-  studioReserveCredits, scriptSeconds } from '../public/studio-pricing.js';
+  studioReserveCredits, scriptSeconds, defaultCreditPrice, liveCredits, liveMarkup } from '../public/studio-pricing.js';
+import { videoSeconds, videoProblem, maxVideoBytes } from '../public/studio-video.js';
 import { studioTool, studioEndpoint, studioTools, studioToolOrder, isStudioVideoTool } from '../public/studio-tools.js';
 import { createVidu, viduModels, viduSettled, viduVideo, viduCredits } from './vidu.js';
 import { createStudioStore } from './studio-store.js';
-import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
+import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, creditsAt, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
 import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
@@ -88,7 +89,9 @@ function failureText(row) {
   return 'The run ended early. Your reserved credits were returned.';
 }
 
-export function createPreviewCloud({ demoProvider, env = process.env, makePool = postgres, transport = fetch, loadSandbox }) {
+// `background` keeps a promise running after the reply; without it the promise just runs.
+export function createPreviewCloud({ demoProvider, env = process.env, makePool = postgres, transport = fetch, loadSandbox,
+  background = promise => { promise.catch(() => {}); }, Socket, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_DATABASE_URL } = env;
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !SUPABASE_DATABASE_URL) return null;
   const authURL = new URL(SUPABASE_URL);
@@ -123,7 +126,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   // Creative Studio (Vidu) video. Live-only, and needs both the Vidu key and the service-role key
   // used to store finished videos in Supabase Storage; without either, the feature stays off.
   const vidu = live && env.VIDU_API_KEY && env.SUPABASE_SERVICE_ROLE_KEY
-    ? createVidu({ key: env.VIDU_API_KEY, transport }) : null;
+    ? createVidu({ key: env.VIDU_API_KEY, transport, ...(Socket && { Socket }) }) : null;
   const studioStore = vidu
     ? createStudioStore({ url: SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY, transport }) : null;
   const advancedResearch = live && !hosted && Boolean(inference) && env.MORPHLY_ADVANCED_RESEARCH === '1';
@@ -436,10 +439,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   // What Creative Studio offers, or false when it is not configured. The browser also imports the
   // tool catalog statically (public/studio-tools.js); this echoes the server's view so the page
   // reflects what the backend will actually accept.
-  async function studioOptions() {
+  function studioOptions(creditPrice) {
     if (!vidu) return false;
     return {
-      creditPrice: await payments.creditPrice(),
+      creditPrice,
       model: studioVideoModel, durations: videoDurations, aspects: videoAspects,
       tools: studioToolOrder.map(id => ({ id, wired: studioTools[id].wired, resolutions: studioTools[id].resolutions })),
     };
@@ -457,22 +460,45 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (run.mode === 'shortplay') return studioReserveCredits('shortplay', run.resolution,
       scriptSeconds(run.scriptContent, run.ttsSpeed), { creditPrice });
     if (run.mode === 'trending') return studioReserveCredits('trending', run.resolution, run.videoSeconds, { creditPrice });
+    if (run.mode === 'edit') return run.source === 'live' ? liveCredits(run.duration, creditPrice)
+      : studioReserveCredits('edit', run.resolution, run.videoSeconds, { creditPrice });
     return null;
+  }
+
+  // What a request on Morphly's own model costs, from the price per credit set in the admin app. The
+  // browser shows these amounts but never sends one that is charged.
+  const holds = creditPrice => Object.fromEntries(Object.entries(modes).filter(([, mode]) => mode.reserve)
+    .map(([id, mode]) => [id, creditsAt(mode.reserve, creditPrice)]));
+
+  // The charge for a finished request, at the price when it started and never above its hold.
+  async function chargeFor(row, amount) {
+    return Math.min(creditsAt(amount, await requestPrice(row.created_at)), Number(row.reserved));
+  }
+  // Demo requests spend test credits, which have no price.
+  const requestPrice = async at => live ? payments.creditPrice(at) : defaultCreditPrice;
+
+  // Prices for the public pricing page.
+  async function prices() {
+    const creditPrice = await payments.creditPrice();
+    const { code, ...credits } = holds(creditPrice); // Code isn't open to everyone.
+    return send({ topUp: await payments.topUp(), ...(!hosted && { credits, start: creditsAt(activationCost, creditPrice) }) },
+      200, { 'Cache-Control': 'public, max-age=60, s-maxage=60' });
   }
 
   async function modelSnapshot(owner) {
     const available = hasModelAccess(owner);
+    const creditPrice = await requestPrice();
     if (hosted) return {
-      available, hosted: true, research: available, images: false, video: await studioOptions(), state: available ? 'ready' : 'unavailable',
+      available, hosted: true, research: available, images: false, video: studioOptions(creditPrice), state: available ? 'ready' : 'unavailable',
       ...(available ? { defaultQuality, qualities: qualityTiers.map(tier => ({
         id: tier.id, label: tier.label,
         reserves: Object.fromEntries(['chat', 'reason', 'research', 'build'].map(mode => [mode, reserveFor(tier, mode)])),
       })) } : {}),
     };
     const base = {
-      available, cost: activationCost, idleMinutes,
+      available, cost: creditsAt(activationCost, creditPrice), idleMinutes,
       research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
-      code: hasCodeAccess(owner), vision: available, video: await studioOptions(),
+      code: hasCodeAccess(owner), vision: available, video: studioOptions(creditPrice), holds: holds(creditPrice),
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {
@@ -492,16 +518,17 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   async function reserve(owner, run, paid) {
-    const requestHash = toHash(JSON.stringify(run));
+    // A source video's link changes each time it is signed, so leave it out.
+    const requestHash = toHash(JSON.stringify({ ...run, video: undefined }));
     const activation = run.purpose === 'activation';
     const studio = Boolean(studioTool(run.mode));
     if (studio && !vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
-    const creditPrice = studio ? await payments.creditPrice() : undefined;
+    const creditPrice = studio ? await payments.creditPrice() : hosted ? undefined : await requestPrice();
     const credits = studio ? studioReserveFor(run, creditPrice)
       : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
-      : activation ? activationCost : modes[run.mode].reserve;
+      : creditsAt(activation ? activationCost : modes[run.mode].reserve, creditPrice);
     if (studio && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
-    if (studio && credits > run.maxCredits) throw new PreviewError(409, 'The price has changed. Reload the page to see the new one.');
+    if (credits > run.maxCredits) throw new PreviewError(409, 'The price has changed. Reload the page to see the new one.');
     const provider = studio ? 'vidu' : hosted ? 'experiential' : paid ? 'runpod' : 'demo';
     const endpoint = studio ? vidu.endpoint : hosted ? run.model : paid ? inference.endpoint : null;
     return database(async sql => {
@@ -558,7 +585,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const [{ id }] = await sql`
         select morphly_workspace.reserve_run(
           ${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, ${provider},
-          ${endpoint}, ${studio ? 'vidu-video-2x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
+          ${endpoint}, ${studio ? run.source === 'live' ? 'vidu-live-3x-v1' : 'vidu-video-2x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
         ) as id
       `.catch(error => {
         if (error.code === 'P0002' && error.message === 'RunPod daily budget reached') {
@@ -767,7 +794,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   // text/image path (as the experiential provider is): dispatchVideo submits, inspectVideo polls.
   // Submit a Creative Studio run to Vidu. Each tool calls a different Vidu endpoint (see
   // server/studio-tools.js and server/vidu.js) but all are polled the same way by reconcileVideo.
-  function submitStudio(run) {
+  function submitStudio(run, id) {
     const tool = studioTool(run.mode);
     if (isStudioVideoTool(run.mode)) {
       return vidu.submit({
@@ -795,19 +822,22 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       video: run.video, images: run.images, prompt: run.prompt, aspect: run.aspect,
       resolution: run.resolution, removeAudio: run.removeAudio,
     });
+    if (run.mode === 'edit') return vidu.submitEdit({
+      video: run.video, images: run.images, prompt: run.prompt, resolution: run.resolution, requestId: id,
+    });
     throw new PreviewError(400, (tool?.name || 'This tool') + ' isn’t available yet.');
   }
 
   async function dispatchVideo(owner, id, run) {
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
-        dispatch_input = ${sql.json({ mode: run.mode, resolution: run.resolution, duration: run.duration ?? null,
-          creditPrice: run.creditPrice, sentAt: Date.now() })}
+        dispatch_input = ${sql.json({ mode: run.mode, resolution: run.resolution, duration: run.duration ?? run.videoSeconds ?? null,
+          creditPrice: run.creditPrice, sentAt: Date.now(), ...(run.upload && { upload: run.upload }) })}
       where id = ${id} and status = 'reserved' returning id
     `);
     if (!claimed) return;
     try {
-      const task = await submitStudio(run);
+      const task = await submitStudio(run, id);
       await database(sql => sql`
         update morphly_workspace.runs set status = 'submitted', provider_job_id = ${task}
         where id = ${id} and status in ('dispatching','unknown')
@@ -818,10 +848,125 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           ? 'The video provider account is out of funds. Your reserved credits were returned.'
           : 'The video provider rejected the request. Your reserved credits were returned.';
         await refundUndelivered(owner, id, error.rejection, message);
+        await discardUpload(owner, run.upload);
         return;
       }
       await database(sql => sql`update morphly_workspace.runs set status = 'unknown' where id = ${id} and status = 'dispatching'`);
     }
+  }
+
+  // Source videos are private to the edit that uses them. A failed removal is retried by uploadLink.
+  async function discardUpload(owner, name) {
+    if (!name) return;
+    // A repeated request must not remove a video that a running edit still needs.
+    const used = await database(sql => sql`
+      select 1 from morphly_workspace.runs where owner_id = ${owner} and dispatch_input->>'upload' = ${name}
+        and status in ('dispatching','submitted','unknown') limit 1
+    `);
+    if (!used.length) await studioStore.removeUploads([owner + '/' + name]).catch(() => {});
+  }
+
+  async function uploadSource(owner, request) {
+    if (!vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
+    const body = await requestJson(request, 1024);
+    const extension = { 'video/mp4': 'mp4', 'video/quicktime': 'mov' }[body?.type];
+    if (!extension) throw new PreviewError(400, 'Choose an MP4 or MOV video.');
+    const name = randomUUID() + '.' + extension;
+    const url = await studioStore.uploadLink(owner, name);
+    if (!url) throw new PreviewError(429, 'Too many uploads are waiting. Try again in a few hours.');
+    return send({ upload: name, url }, 201);
+  }
+
+  // Measure an uploaded video here instead of trusting the page, because its length sets the hold.
+  async function measureSource(owner, run) {
+    const video = await studioStore.readLink(owner + '/' + run.upload);
+    if (!video) throw new PreviewError(400, 'The video didn’t upload. Try again.');
+    const size = await studioStore.readSize(video);
+    const seconds = size > maxVideoBytes ? null
+      : await videoSeconds((start, end) => studioStore.readRange(video, start, end), size);
+    const problem = size > maxVideoBytes ? 'Use a video of 200 MB or less.' : videoProblem(seconds);
+    if (problem) {
+      await discardUpload(owner, run.upload);
+      throw new PreviewError(400, problem);
+    }
+    return { video, videoSeconds: seconds };
+  }
+
+  // Live camera edits. The browser sends its camera to Vidu and plays back the edited picture; Morphly
+  // creates the session, ends it at the chosen limit, and charges for the time Vidu bills.
+  async function startLive(owner, request) {
+    const run = validateRun(await requestJson(request, imageRequestLimit));
+    if (run.mode !== 'edit' || run.source !== 'live') throw new PreviewError(400, 'Choose a live camera edit.');
+    if (!vidu || !hasModelAccess(owner)) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
+    const claim = await reserve(owner, run, true);
+    if (!claim.created) throw new PreviewError(409, 'This session has already started.');
+    await database(sql => sql`
+      update morphly_workspace.runs set status = 'dispatching',
+        dispatch_input = ${sql.json({ mode: run.mode, live: true, resolution: run.resolution, duration: run.duration,
+          creditPrice: claim.creditPrice, sentAt: Date.now() })}
+      where id = ${claim.id} and status = 'reserved'
+    `);
+    let session;
+    try {
+      session = await vidu.createLive(run);
+    } catch (error) {
+      // Nothing is billed until a browser joins, so an unanswered request can be refunded too.
+      const message = (error.rejection === 'provider-billing' ? 'The video provider account is out of funds.'
+        : error.rejection ? 'The video provider rejected the request.' : 'The live session couldn’t start.') + ' Your reserved credits were returned.';
+      await refundUndelivered(owner, claim.id, error.rejection || 'live-unavailable', message);
+      throw new PreviewError(502, message);
+    }
+    await database(sql => sql`
+      update morphly_workspace.runs set status = 'submitted', provider_job_id = ${session.id}
+      where id = ${claim.id} and status = 'dispatching'
+    `);
+    const seconds = Math.min(run.duration, session.maxSeconds || run.duration);
+    background(watchLive(owner, claim.id, seconds));
+    return send({
+      job: publicJob(await getRun(owner, claim.id)), wallet: await walletSnapshot(owner),
+      live: { id: session.id, secret: session.secret, renderUid: session.renderUid, rtc: session.rtc, seconds },
+    }, 201);
+  }
+
+  // Follow a live session after the reply. The page normally ends it, but this holds the limit and
+  // settles the credits even if the page is closed or altered. Setup can take a couple of minutes.
+  async function watchLive(owner, id, seconds) {
+    const deadline = Date.now() + (seconds + 120) * 1000;
+    while (Date.now() < deadline + 30000) {
+      await wait(5000);
+      const row = await getRun(owner, id).catch(() => null);
+      if (row && terminal.has(row.status)) return;
+      if (row) await reconcileLive(row, Date.now() >= deadline).catch(() => {});
+    }
+  }
+
+  // Settle a live session that has ended, or end one that is past its limit.
+  async function reconcileLive(row, stop) {
+    let session;
+    try {
+      session = await vidu.live(row.provider_job_id);
+    } catch (error) {
+      // A session can take a moment to be listed, so don't take "not found" as ended at first.
+      if (error.status !== 404 || Date.now() - new Date(row.created_at).getTime() < 180000) return 'unreachable';
+      session = { status: 'ended' };
+    }
+    const started = Number(session.start_time) * 1000;
+    if (session.status !== 'ended') {
+      if (stop || started && Date.now() >= started + row.dispatch_input.duration * 1000) await vidu.endLive(row.provider_job_id);
+      return;
+    }
+    const seconds = Number(session.billed_seconds) || 0;
+    const cost = Number(session.credits_cost) || seconds;
+    // The bill can follow a little after the session ends.
+    if (!cost && started && Date.now() < Number(session.end_time) * 1000 + 60000) return;
+    if (!cost) {
+      await settle(row.id, 'failed', 0, { live: true, code: 'live-' + String(session.close_reason || 'ended').slice(0, 40),
+        error: (session.close_reason === 'audit_violation' ? 'The live edit didn’t pass the content check.'
+          : 'The live session ended before editing started.') + ' Your reserved credits were returned.' });
+      return;
+    }
+    await settle(row.id, 'complete', Math.min(videoCreditsFromVidu(cost, row.dispatch_input.creditPrice, liveMarkup), Number(row.reserved)),
+      { live: true, resolution: row.dispatch_input.resolution, duration: seconds || cost, reason: session.close_reason ?? null });
   }
 
   async function reconcileVideo(row) {
@@ -877,7 +1022,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   async function inspectVideo(row, cancel) {
     const age = Date.now() - new Date(row.created_at).getTime();
-    if (cancel && !terminal.has(row.status)) throw new PreviewError(409, 'This video is already being generated.');
+    const session = row.dispatch_input?.live === true;
+    if (cancel && !session && !terminal.has(row.status)) throw new PreviewError(409, 'This video is already being generated.');
     if (row.status === 'reserved' && age > 35000) await settle(row.id, 'failed');
     if (['dispatching', 'unknown'].includes(row.status) && age > 120000) {
       await refundUndelivered(row.owner_id, row.id, 'gateway-unconfirmed',
@@ -887,19 +1033,22 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const [poll] = await database(sql => sql`
         update morphly_workspace.runs set preview_polled_at = now()
         where id = ${row.id} and status = 'submitted'
-          and (preview_polled_at is null or preview_polled_at < now() - interval '3 seconds')
+          and (${cancel} or preview_polled_at is null or preview_polled_at < now() - interval '3 seconds')
         returning id
       `);
       if (poll) {
         // Ask Vidu before giving up: the video may have finished while the page was closed.
-        const outcome = await reconcileVideo(row);
-        if (age > (outcome === 'unreachable' ? videoLinkLife : 1_200_000)) {
+        const outcome = session ? await reconcileLive(row, cancel || age > (row.dispatch_input.duration + 120) * 1000) : await reconcileVideo(row);
+        // An edit can cover several minutes of video, so it gets longer.
+        if (age > (outcome === 'unreachable' || session ? videoLinkLife : row.mode === 'edit' ? 7_200_000 : 1_200_000)) {
           // This has no effect once the run is settled.
           await settle(row.id, 'failed', 0, { code: 'gateway-timeout', error: 'The video took too long. Your reserved credits were returned.' });
         }
       }
     }
-    return send({ job: publicJob(await getRun(row.owner_id, row.id)), wallet: await walletSnapshot(row.owner_id) });
+    const current = await getRun(row.owner_id, row.id);
+    if (terminal.has(current.status)) await discardUpload(row.owner_id, row.dispatch_input?.upload);
+    return send({ job: publicJob(current), wallet: await walletSnapshot(row.owner_id) });
   }
 
   // Every Creative Studio run, including ones still generating, for "My creations".
@@ -916,6 +1065,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       return {
         id: row.id, mode: row.mode, status, prompt: row.prompt, date: row.created_at,
         resolution: details?.resolution ?? null, duration: details?.duration ?? null,
+        ...(details?.live && { live: true }),
         ...(status === 'complete' && { video: row.result?.video, cover: row.result?.cover ?? null, expires: row.result?.expires === true }),
         ...(status === 'failed' && { error: row.result?.error ?? null }),
       };
@@ -945,6 +1095,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           throw new PreviewError(400, 'Image to video takes exactly one image.');
         }
       }
+      // Live edits go through startLive, whose function can outlast the session.
+      if (run.source === 'live') throw new PreviewError(400, 'Reload the page to edit your live camera.');
     }
     if (hosted) {
       const tier = qualityTiers.find(entry => entry.id === (run.quality ?? defaultQuality));
@@ -958,7 +1110,14 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (paid && run.attachment) throw new PreviewError(400, 'Send a text prompt without the attachment.');
     if (run.images && (!live || hosted)) throw new PreviewError(400, 'Image reading is unavailable.');
     if (run.edit && (!live || hosted)) throw new PreviewError(400, 'Editing one part is unavailable.');
-    const claim = await reserve(owner, run, paid);
+    if (run.upload) run = { ...run, ...await measureSource(owner, run) };
+    let claim;
+    try {
+      claim = await reserve(owner, run, paid);
+    } catch (error) {
+      await discardUpload(owner, run.upload);
+      throw error;
+    }
     if (claim.created && paid) await dispatch(owner, claim.id, { ...run, creditPrice: claim.creditPrice });
     if (claim.created && !paid) {
       try {
@@ -975,7 +1134,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (hosted) throw new PreviewError(409, 'Hosted models are ready without activation.');
     if (!hasModelAccess(owner)) throw new PreviewError(503, 'The live model is temporarily unavailable.');
     const body = await requestJson(request, 1024);
-    if (!uuid.test(body?.requestId || '') || body?.cost !== activationCost) {
+    if (!uuid.test(body?.requestId || '') || body?.cost !== creditsAt(activationCost, await payments.creditPrice())) {
       throw new PreviewError(400, 'Refresh Morphly to confirm the activation cost.');
     }
     const run = { requestId: body.requestId, mode: 'chat', purpose: 'activation' };
@@ -1052,7 +1211,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (drawing) {
       await startDrawing(row, drawing, activityTime(row, provider), steps);
     } else if (text) {
-      await settle(row.id, 'complete', modes.code.charge, { text, steps,
+      await settle(row.id, 'complete', await chargeFor(row, modes.code.charge), { text, steps,
         ...(answerLimitReached(provider.output, 'code') && { truncated: true }) }, activityTime(row, provider));
     } else if (provider.status === 'CANCELLED') {
       await settle(row.id, 'cancelled', 0, { steps });
@@ -1147,9 +1306,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   async function finishDrawing(row, stop) {
     const { drawing, activityAt, drawingSteps: steps } = row.dispatch_input;
     // A picture alone costs the same as a Chat message, whichever mode it was asked in.
-    const charge = steps || !['code', 'research', 'build'].includes(row.mode) ? modes[row.mode].charge : modes.chat.charge;
+    const amount = steps || !['code', 'research', 'build'].includes(row.mode) ? modes[row.mode].charge : modes.chat.charge;
     const made = await sitePictures.collect(row.dispatch_input, stop);
     if (!made) return;
+    const charge = await chargeFor(row, amount);
     if (!made.drawing) {
       await settle(row.id, stop ? 'cancelled' : 'failed', 0, stop ? null
         : { error: 'The image could not be made. Try describing it another way. Your reserved credits were returned.' }, activityAt);
@@ -1177,9 +1337,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const rows = Object.entries(made).map(([name, picture]) => ({ id: randomUUID(), name, ...picture }));
     const pictures = { ...page.pictures, ...Object.fromEntries(rows.map(picture => [picture.name, picture.id])) };
     if (Object.keys(pictures).length) page.pictures = pictures;
+    const charge = await chargeFor(row, modes.build.charge);
     await database(async sql => {
       const [settled] = await sql`
-        select morphly_workspace.settle_run(${row.id}, 'complete', ${modes.build.charge},
+        select morphly_workspace.settle_run(${row.id}, 'complete', ${charge},
           ${sql.json({ text: pageSummary(row, page), artifact: page })}) as applied
       `;
       if (!settled.applied) return;
@@ -1271,9 +1432,9 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       }
       const activityAt = activityTime(row, provider);
       const credits = row.purpose === 'activation' ? Number(row.reserved)
-        : row.dispatch_input?.picture ? modes.chat.charge
-        : row.mode === 'image' ? 48
-        : tokenCharge(usageTokens(provider.output), modes[row.mode].charge, Number(row.reserved));
+        : row.dispatch_input?.picture ? await chargeFor(row, modes.chat.charge)
+        : row.mode === 'image' ? await chargeFor(row, 48)
+        : tokenCharge(usageTokens(provider.output), modes[row.mode].charge, Number(row.reserved), await requestPrice(row.created_at));
       await settle(row.id, 'complete', credits, output, activityAt);
     } else if (provider.status === 'IN_PROGRESS' && row.dispatch_input?.researchProfile && !cancel) {
       const stage = currentResearchStage(await inference.stream(row.provider_job_id, row.endpoint_id).catch(() => null));
@@ -1291,6 +1452,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       `);
     } else if (provider.status === 'CANCELLED' && row.dispatch_input?.fastChat) {
       // A requested stop preserves and charges only a response whose text was already delivered.
+      const charge = await chargeFor(row, modes.chat.charge);
       await database(async sql => {
         await sql`select 1 from morphly_workspace.wallets
           where owner_id = ${row.owner_id} and environment = ${row.environment} for update`;
@@ -1299,7 +1461,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         if (!current) return;
         const partial = current.dispatch_input?.partial;
         await sql`select morphly_workspace.settle_run(${row.id}, ${partial ? 'complete' : 'cancelled'},
-          ${partial ? modes.chat.charge : 0}, ${partial ? sql.json({ text: partial, stopped: true }) : null})`;
+          ${partial ? charge : 0}, ${partial ? sql.json({ text: partial, stopped: true }) : null})`;
       });
     } else if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
       const stopped = provider.status === 'CANCELLED';
@@ -1380,6 +1542,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (['auth/login', 'auth/signup', 'auth/logout'].includes(route) && request.method === 'POST') {
         return authentication(request, route, url.origin);
       }
+      if (live && route === 'prices' && request.method === 'GET') return prices();
       const account = await accountFor(request);
       if (!account && route === 'session' && request.method === 'GET' && live) {
         return send({ account: null, authAvailable: true, live, authLinks: url.origin === mainAuthOrigin });
@@ -1424,6 +1587,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (route === 'memory') return memory(request, account.id);
       if (route === 'jobs' && request.method === 'POST') return start(account.id, validateRun(await requestJson(request, imageRequestLimit)), request.signal);
       if (route === 'studio/creations' && request.method === 'GET') return listCreations(account.id);
+      if (live && route === 'studio/upload' && request.method === 'POST') return uploadSource(account.id, request);
+      if (live && route === 'live' && request.method === 'POST') return startLive(account.id, request);
       const match = /^jobs\/([a-f0-9-]+)(\/cancel)?$/i.exec(route);
       if (match && uuid.test(match[1]) && request.method === (match[2] ? 'POST' : 'GET')) {
         return inspect(account.id, match[1], Boolean(match[2]));

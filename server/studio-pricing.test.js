@@ -120,3 +120,12 @@ test('audioSeconds measures WAV, MP3, AAC and M4A tracks', async () => {
 
   assert.equal(audioSeconds(new Uint8Array(500)), null);
 });
+
+test('live edits charge 3x and uploaded edits 2x the provider cost, at any credit price', async () => {
+  const { liveCredits, studioReserveCredits } = await import('../public/studio-pricing.js');
+  // Both cost 1 Vidu credit, or 0.005 USD, per second.
+  assert.equal(liveCredits(60), Math.ceil(60 * 0.005 * 3 * 1388 / 14));
+  assert.equal(liveCredits(60, 3000), Math.ceil(60 * 0.005 * 3 * 1388 / 30));
+  assert.equal(studioReserveCredits('edit', '1080p', 60), Math.ceil(60 * 0.005 * 2 * 1388 / 14));
+  assert.equal(studioReserveCredits('edit', '4K', 60), null);
+});

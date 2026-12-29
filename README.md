@@ -44,7 +44,16 @@ With live mode enabled, set `MORPHLY_TEXT_PROVIDER=experiential` and store `EXPL
 
 Experiential usage is charged at three times the provider-reported USD cost. One credit represents USD 0.01 during testing. The ledger supports fractional credits and settles the charge and release in one transaction. An ambiguous completion is never resubmitted. A response whose usage is delayed remains pending while Morphly looks up the settled cost.
 
-The wallet supports one-time Bachs top-ups from 500 through 250,000 whole credits. In production, set `BACHS_TOPUP_CURRENCY=NGN` and `BACHS_TOPUP_MINOR_PER_CREDIT=1400` for ₦14 per credit, starting at ₦7,000 for 500 credits. Once `20261229180000_morphly_credit_price.sql` has been run, the price set in the admin app replaces `BACHS_TOPUP_MINOR_PER_CREDIT` for NGN, and Creative Studio credit costs follow it so videos keep the same naira price. NGN checkout requests Nigerian card and bank transfer.
+The wallet supports one-time Bachs top-ups from 500 through 250,000 whole credits. In production, set `BACHS_TOPUP_CURRENCY=NGN` and `BACHS_TOPUP_MINOR_PER_CREDIT=1400` for ₦14 per credit, starting at ₦7,000 for 500 credits. Once `20261229180000_morphly_credit_price.sql` has been run, the price set in the admin app replaces `BACHS_TOPUP_MINOR_PER_CREDIT` for NGN. Every credit cost follows it, so requests and videos keep the same naira price: the amounts in `public/modes.js`, `MORPHLY_ACTIVATION_CREDITS` and the token rate are for ₦14 per credit, and the server converts them. Each request is charged at the price when it started. The public pricing page loads the current prices from `/api/prices`. NGN checkout requests Nigerian card and bank transfer.
+
+### Creative Studio: Video Edit
+
+Needs `VIDU_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY`, like the rest of Creative Studio.
+
+- **Upload video** edits an MP4 or MOV of up to 5 minutes and 200 MB, at 2x Vidu's cost. The browser uploads it straight to the private `studio-uploads` bucket, which is created on first use. The gateway measures the video itself, holds the credits, and removes the source after the edit. The Supabase project's own upload limit also applies (50 MB on the free plan; change it under Storage settings).
+- **Live camera** edits a camera in real time, at 3x Vidu's cost for each second of edited video. `/api/live` (`api/live.js`) creates the session and stays running to end it at the chosen limit and charge for the time Vidu billed, even if the page closes. That needs a Vercel plan that allows 800-second functions. Vidu needs at least 30 of its credits in the account to start a session. Recordings are made in the browser and aren't stored.
+
+`public/vendor-aliyun-rtc.js` is `aliyun-rtc-sdk` 7.4.0 from npm, and `public/vendor-eventemitter3.js` is its one dependency. They load only for live edits.
 
 Set `BACHS_API_KEY` and `BACHS_WEBHOOK_SECRET` as server secrets, and set `BACHS_ORGANIZATION_ID` to the matching Bachs account. Register `https://morphly-ai-demo.vercel.app/api/payments/webhook` on the production Bachs account for `collection.succeeded` and set `BACHS_WEBHOOK_ORIGIN=https://morphly-ai-demo.vercel.app` on Vercel. That origin is accepted only for webhook delivery. Morphly credits an order once, after verifying the signature and matching the charge currency and amount with the stored order.
 

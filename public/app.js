@@ -778,7 +778,7 @@ function syncComposer() {
   el('cancel-run').hidden = !ownRun || Boolean(modelState?.hosted);
   el('cancel-run').disabled = !busy?.jobId;
   const hold = studio ? videoCredits(studioVideoModel, studioResolution, studioDuration, modelState?.video?.creditPrice)
-    : modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode]?.reserve;
+    : modelState?.hosted ? selectedQuality?.reserves[mode] : modelState?.holds?.[mode] ?? modes[mode]?.reserve;
   const showCost = hold && (studio ? images.length === 1 : hasText);
   el('composer-cost').textContent = showCost ? (modelState?.hosted ? 'Reserves up to ' : 'Up to ') + hold + ' credits' : '';
 }
@@ -1075,7 +1075,7 @@ function submitRun(text, file = null, photos = null, part = null) {
   const profiles = modelState?.researchProfiles ?? localResearchProfiles ?? ['web'];
   if (mode === 'research' && ((liveMode && !modelState.research) || !profiles.includes(researchProfile))) return;
   const hold = studio ? videoCredits(studioVideoModel, studioResolution, studioDuration, modelState?.video?.creditPrice)
-    : modelState?.hosted ? selectedQuality?.reserves[mode] : modes[mode].reserve;
+    : modelState?.hosted ? selectedQuality?.reserves[mode] : modelState?.holds?.[mode] ?? modes[mode].reserve;
   if (modelState?.hosted && !hold) return;
   if (walletState.available < hold) {
     showError('You need ' + hold + ' available credits for this run.');
@@ -1100,7 +1100,7 @@ function submitRun(text, file = null, photos = null, part = null) {
   saveThreads();
   const run = { threadId: activeId, request: { requestId, mode, prompt: clean, attachment: file, threadId: activeId,
     ...(photos && { images: photos }), ...(part && { edit: part }),
-    ...(studio && { resolution: studioResolution, duration: studioDuration, audio: studioAudio, maxCredits: hold }) } };
+    ...(studio && { resolution: studioResolution, duration: studioDuration, audio: studioAudio }), ...(liveMode && { maxCredits: hold }) } };
   if (mode === 'research') {
     run.request.researchProfile = researchProfile;
     if (localResearchProfiles || modelState?.researchProfiles?.includes('deep')) run.researchStage = 'preparing';

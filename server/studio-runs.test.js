@@ -9,7 +9,7 @@ const cookie = '__Host-morphly-preview=' + 'a'.repeat(64);
 const account = { id: randomUUID(), email: 'member@example.test' };
 const hours = count => new Date(Date.now() - count * 3_600_000);
 
-function studio({ rows = [], run, state = 'success', copy = true, session }) {
+function studio({ rows = [], history = [], run, state = 'success', copy = true, session }) {
   const env = {
     MORPHLY_ORIGIN: origin, MORPHLY_LIVE: '1', MORPHLY_TEXT_PROVIDER: 'runpod', MORPHLY_ACTIVATION_CREDITS: '24',
     SUPABASE_URL: 'https://morphly-test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'fixture', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
@@ -33,6 +33,9 @@ function studio({ rows = [], run, state = 'success', copy = true, session }) {
           return values[0] === createHash('sha256').update('a'.repeat(64)).digest('hex') ? [account] : [];
         }
         if (text.includes("dispatch_input->>'live' = 'true'")) return [run];
+        if (text.includes('from morphly_workspace.run_history h join morphly_workspace.conversations c')) {
+          return text.includes("r.provider <> 'vidu'") ? history.filter(row => row.provider !== 'vidu') : history;
+        }
         if (text.includes("provider = 'vidu'")) return rows;
         if (text.includes('settle_run')) {
           // Like the database, only the first settlement counts.
@@ -86,6 +89,21 @@ test('My creations lists running, finished and failed videos for the signed-in o
   assert.equal(creations[3].error, 'The video could not be generated.');
   assert.equal(queries.find(query => query.text.includes("provider = 'vidu'")).values[0], account.id);
   assert.equal((await get('/api/studio/creations', {})).status, 404);
+});
+
+test('workspace session resumes chat while pending camera edits stay in Studio', async () => {
+  const camera = { id: 'camera-run', thread_id: 'camera-thread', title: 'Live edit',
+    provider: 'vidu', mode: 'edit', status: 'submitted', prompt: 'Change the background' };
+  const chat = { id: 'chat-run', thread_id: 'chat-thread', title: 'Hello',
+    provider: 'runpod', mode: 'chat', status: 'submitted', prompt: 'Hello' };
+  const { get } = studio({ history: [camera, chat], rows: [camera] });
+  const response = await get('/api/session');
+  assert.equal(response.status, 200);
+  const { history } = await response.json();
+  assert.deepEqual(Object.keys(history.threads), ['chat-thread']);
+  assert.equal(history.pendingRun.jobId, 'chat-run');
+  const { creations } = await (await get('/api/studio/creations')).json();
+  assert.deepEqual(creations.map(creation => creation.id), ['camera-run']);
 });
 
 test('a video that finished while the page was closed is still delivered', async () => {

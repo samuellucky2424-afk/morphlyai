@@ -158,6 +158,10 @@ function setBusy(run) {
   if (!account) writeStorage(sessionStorage, 'morphly-run-v1', run);
 }
 
+function canOpenThread(thread) {
+  return thread?.mode === 'image' || Object.hasOwn(modes, thread?.mode);
+}
+
 function setDrawer(open, restoreFocus = false) {
   drawerOpen = open && media.matches;
   el('app').classList.toggle('drawer-open', drawerOpen);
@@ -170,6 +174,7 @@ function setDrawer(open, restoreFocus = false) {
 }
 
 function selectView(nextMode, id = null, openBuild = false) {
+  if (id && !canOpenThread(threads[id])) return;
   userChoseView = true;
   activeId = id;
   mode = nextMode;
@@ -248,7 +253,7 @@ function renderNavigation() {
   nav.append(studioLink);
   const history = el('recents');
   history.replaceChildren();
-  for (const thread of Object.values(threads).reverse().slice(0, 30)) {
+  for (const thread of Object.values(threads).filter(canOpenThread).reverse().slice(0, 30)) {
     const item = button(thread.title, thread.mode === 'image' ? 'image' : modes[thread.mode]?.icon, 'recent-item', () => selectView(thread.mode, thread.id));
     item.title = thread.title;
     if (activeId === thread.id) item.setAttribute('aria-current', 'page');
@@ -1288,8 +1293,9 @@ function loadWorkspace(session) {
   el('account').hidden = !account;
   if (account) {
     threads = session.history.threads;
-    busy = session.history.pendingRun;
-    activeId = busy?.threadId || (media.matches ? null : Object.keys(threads).at(-1) || null);
+    const pending = session.history.pendingRun;
+    busy = pending && canOpenThread(threads[pending.threadId]) ? pending : null;
+    activeId = busy?.threadId || (media.matches ? null : Object.values(threads).findLast(canOpenThread)?.id ?? null);
     applyProfileName(readStorage(localStorage, 'morphly-profile-name:' + account.id, null) ||
       readStorage(localStorage, 'morphly-account-name:' + account.id, null) || account.email.split('@')[0]);
     el('profile-caption').textContent = 'My workspace';
@@ -1315,8 +1321,10 @@ function loadWorkspace(session) {
     activeId = readStorage(localStorage, 'morphly-active-v1', undefined);
     userChoseView = activeId !== undefined;
     if (activeId === undefined) activeId = media.matches ? null : 'northwind';
+    if (busy && !canOpenThread(threads[busy.threadId])) setBusy(null);
   }
-  mode = threads[activeId]?.mode || 'chat';
+  if (!canOpenThread(threads[activeId])) activeId = null;
+  mode = activeId ? threads[activeId].mode : 'chat';
   // Guests keep a limited mode in the link until they log in.
   if (requestedMode && !modeAvailable(requestedMode) && (account || !liveMode)) requestedMode = null;
   if (requestedMode && modeAvailable(requestedMode) && !busy) {
@@ -1566,8 +1574,8 @@ document.addEventListener('keydown', event => {
 });
 media.addEventListener('change', () => {
   if (!userChoseView) {
-    activeId = media.matches ? null : 'northwind';
-    mode = threads[activeId]?.mode || 'chat';
+    activeId = !media.matches && canOpenThread(threads.northwind) ? 'northwind' : null;
+    mode = activeId ? threads[activeId].mode : 'chat';
   }
   setDrawer(false);
   render();

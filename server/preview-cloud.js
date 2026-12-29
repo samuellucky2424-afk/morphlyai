@@ -219,7 +219,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       from morphly_workspace.run_history h join morphly_workspace.conversations c
         on c.owner_id = h.owner_id and c.id = h.thread_id
       join morphly_workspace.runs r on r.id = h.run_id
-      where h.owner_id = ${owner} and (
+        where h.owner_id = ${owner} and r.provider <> 'vidu' and (
         h.environment = ${environment} or (${live} and h.environment = 'sandbox' and r.provider = 'runpod' and r.status = 'complete')
       )
       order by h.created_at desc, r.id desc limit 150

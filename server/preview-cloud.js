@@ -558,7 +558,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const [{ id }] = await sql`
         select morphly_workspace.reserve_run(
           ${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, ${provider},
-          ${endpoint}, ${studio ? 'vidu-video-3x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
+          ${endpoint}, ${studio ? 'vidu-video-2x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
         ) as id
       `.catch(error => {
         if (error.code === 'P0002' && error.message === 'RunPod daily budget reached') {

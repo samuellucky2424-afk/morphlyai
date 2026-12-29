@@ -17,11 +17,11 @@ export const videoResolutions = Object.freeze(['540p', '720p', '1080p', '2K', '4
 export const videoDurations = Object.freeze([3, 5, 8, 10, 12, 16]);
 export const videoAspects = Object.freeze(['16:9', '9:16', '1:1', '4:3', '3:4']);
 
-// Conversion to Morphly credits. 1 Vidu credit = $0.005 and Morphly charges 3x the provider cost.
+// Conversion to Morphly credits. 1 Vidu credit = $0.005 and Morphly charges 2x the provider cost.
 // What a Morphly credit is worth depends on the price set in the admin app, given here in kobo per
 // credit, so a video costs the same in naira at any credit price. Update the rest here if it changes.
 export const viduCreditUsd = 0.005;
-export const studioMarkup = 3;
+export const studioMarkup = 2;
 export const ngnPerUsd = 1388;
 export const defaultCreditPrice = 1400;
 export function morphlyPerViduCredit(creditPrice = defaultCreditPrice) {

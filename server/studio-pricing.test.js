@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import { videoCredits, videoCreditsFromVidu, viduVideoCredits, studioDuration, morphlyPerViduCredit } from '../public/studio-pricing.js';
 
 test('morphlyPerViduCredit derives from the documented rate', () => {
-  // 0.005 USD/credit * 3x markup * (1388 NGN/USD / 14 NGN/credit)
-  assert.ok(Math.abs(morphlyPerViduCredit() - 1.4871428) < 1e-6);
+  // 0.005 USD/credit * 2x markup * (1388 NGN/USD / 14 NGN/credit)
+  assert.ok(Math.abs(morphlyPerViduCredit() - 0.9914286) < 1e-6);
 });
 
 test('viduVideoCredits multiplies the per-second rate by the clamped duration', () => {
@@ -18,16 +18,16 @@ test('viduVideoCredits multiplies the per-second rate by the clamped duration', 
 });
 
 test('videoCredits is the ceil of Vidu credits times the conversion, at least 1', () => {
-  assert.equal(videoCredits('viduq4-preview', '540p', 5), 67);
-  assert.equal(videoCredits('viduq4-preview', '720p', 5), 119);
-  assert.equal(videoCredits('viduq4-preview', '1080p', 8), 191);
-  assert.equal(videoCredits('viduq4-preview', '1080p', 16), 381);
-  assert.equal(videoCredits('viduq4-preview', '4K', 5), 476);
-  assert.equal(videoCredits('viduq4-preview', '2K', 5), 238);
+  assert.equal(videoCredits('viduq4-preview', '540p', 5), 45);
+  assert.equal(videoCredits('viduq4-preview', '720p', 5), 80);
+  assert.equal(videoCredits('viduq4-preview', '1080p', 8), 127);
+  assert.equal(videoCredits('viduq4-preview', '1080p', 16), 254);
+  assert.equal(videoCredits('viduq4-preview', '4K', 5), 318);
+  assert.equal(videoCredits('viduq4-preview', '2K', 5), 159);
 });
 
 test('videoCreditsFromVidu converts Vidu-reported credits and guards bad input', () => {
-  assert.equal(videoCreditsFromVidu(80), 119);
+  assert.equal(videoCreditsFromVidu(80), 80);
   assert.equal(videoCreditsFromVidu(0), 1);
   assert.equal(videoCreditsFromVidu(-1), null);
   assert.equal(videoCreditsFromVidu('x'), null);
@@ -76,10 +76,10 @@ test('Music Video holds include lip-sync and the High pipeline', async () => {
 });
 
 test('videos keep their naira price when the credit price changes', () => {
-  assert.equal(videoCredits('viduq4-preview', '1080p', 5, 1400), 119);
-  assert.equal(videoCredits('viduq4-preview', '1080p', 5, 2800), 60);
-  assert.equal(videoCredits('viduq4-preview', '1080p', 5, 700), 238);
-  assert.equal(videoCreditsFromVidu(80, 2800), 60);
+  assert.equal(videoCredits('viduq4-preview', '1080p', 5, 1400), 80);
+  assert.equal(videoCredits('viduq4-preview', '1080p', 5, 2800), 40);
+  assert.equal(videoCredits('viduq4-preview', '1080p', 5, 700), 159);
+  assert.equal(videoCreditsFromVidu(80, 2800), 40);
 });
 
 test('scripts and tracks Vidu would split or refuse are caught first', async () => {

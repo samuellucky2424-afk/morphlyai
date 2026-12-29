@@ -2,8 +2,22 @@
 // the edited picture comes back the same way, and a WebSocket carries changes to the edit.
 // See https://platform.vidu.com/vidu-stream/doc/s3-editing/realtime/introduction
 const camera = 1; // AliRtcVideoTrack: the camera, not a shared screen.
+const publishing = 2;
+const published = 3;
 const subscribed = 3;
 const startTimeout = 100_000;
+
+// Alibaba's room service picks the ingest URL. Its path and query contain session credentials.
+function rtcOrigin(value) {
+  if (typeof value !== 'string') return '';
+  try {
+    const { protocol, hostname, port } = new URL(value);
+    if (!['artc:', 'https:', 'wss:'].includes(protocol) || !/^[a-z0-9.-]{1,253}$/.test(hostname)) return '';
+    return (protocol === 'artc:' ? 'https:' : protocol) + '//' + hostname + (port ? ':' + port : '');
+  } catch {
+    return '';
+  }
+}
 
 // Ask for the camera and load the streaming library before any credits are held.
 export async function prepareLive() {
@@ -27,21 +41,28 @@ export async function prepareLive() {
 // onEnd's report lists the steps the connection reached, to explain a session that never showed a picture.
 // Returns { apply(edit), end(reason), recording } where recording resolves to a video Blob or null.
 export function joinLive({ Engine, session, output, preview, onPicture, onEnd }) {
-  const engine = Engine.getInstance();
   const connection = crypto.randomUUID();
   const changes = new Map();
   const chunks = [];
   let sequence = 1, ready = false, ended = false, recorder = null, retry, playing = false;
   let saved;
-  const began = Date.now(), steps = [];
+  const began = Date.now(), steps = [], blockedOrigins = new Set();
   const step = name => { if (steps.length < 30) steps.push(Math.round((Date.now() - began) / 1000) + 's ' + name); };
-  const problem = error => [error?.code, error?.message || error?.reason || error?.name].filter(Boolean).join(' ') || 'unknown';
+  const errorCode = value => /^[\w.-]{1,64}$/.test(String(value ?? '')) ? String(value) : 'unknown';
+  const blocked = event => {
+    if (event.effectiveDirective !== 'connect-src' || event.disposition !== 'enforce') return;
+    const origin = rtcOrigin(event.blockedURI);
+    if (!origin || blockedOrigins.has(origin) || blockedOrigins.size >= 5) return;
+    blockedOrigins.add(origin);
+    step('blocked ' + origin);
+  };
   const recording = new Promise(resolve => { saved = resolve; });
-  const starting = setTimeout(() => end('timeout'), startTimeout);
-
   const url = 'wss://api.vidu.com/live/s_editing/realtime/' + encodeURIComponent(session.id) + '/stream?' +
     new URLSearchParams({ conn_id: connection, client_secret: session.secret });
+  const engine = Engine.getInstance();
   const socket = new WebSocket(url);
+  document.addEventListener('securitypolicyviolation', blocked);
+  const starting = setTimeout(() => end('timeout'), startTimeout);
   const send = (type, payload) => {
     if (socket.readyState !== WebSocket.OPEN) return 0;
     socket.send(JSON.stringify({ type, live_id: session.id, conn_id: connection, seq_id: sequence, payload }));
@@ -54,8 +75,13 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
     try { message = JSON.parse(event.data); } catch { return; }
     const started = message.payload?.conn_init_ack;
     if (message.type === 2 && started) {
-      step('editor ' + (started.success === true ? 'ready' : started.error_code));
-      if (started.success === true) ready = true;
+      step('editor ' + (started.success === true ? 'ready' : errorCode(started.error_code)));
+      clearTimeout(retry);
+      if (started.success === true) {
+        if (ended || ready) return;
+        ready = true;
+        join().catch(error => { step('stopped ' + errorCode(error?.code ?? error?.name)); end('failed'); });
+      }
       // The editor takes a moment to be ready.
       else if (started.error_code === 'NOT_READY') retry = setTimeout(() => send(1, { conn_init: { version: 1 } }), 2500);
       else end('failed');
@@ -63,34 +89,47 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
       changes.get(Number(message.seq_id))?.(message.payload.msg.success === true);
       changes.delete(Number(message.seq_id));
     } else if (message.type === 6) {
-      step('hung up ' + message.payload?.hangup?.hangup_reason);
+      step('hung up ' + errorCode(message.payload?.hangup?.hangup_reason));
       end(message.payload?.hangup?.hangup_reason === 'audit_violation' ? 'audit' : 'closed');
     }
   });
 
   engine.on('connectionStatusChange', (status, reason) => step('room ' + status + ' ' + reason));
-  engine.on('videoPublishStateChanged', (before, now) => step('sending ' + now));
-  engine.on('localDeviceException', (device, code, message) => step('camera problem ' + code + ' ' + message));
-  engine.on('occurError', (code, message) => step('room problem ' + code + ' ' + message));
+  engine.on('videoPublishStateChanged', (before, now) => {
+    if (ended) return;
+    if (now === publishing) {
+      // Read only the origin of the signed media URL from the pinned AliRTC SDK.
+      const origin = rtcOrigin(engine.publisher?.url);
+      step(origin ? 'publishing to ' + origin : 'publishing camera');
+    } else if (now === published) step('camera published');
+    else step('camera state ' + errorCode(now));
+  });
+  engine.on('localDeviceException', (device, code) => step('camera problem ' + errorCode(code)));
+  engine.on('occurError', code => step('room problem ' + errorCode(code)));
   engine.on('videoSubscribeStateChanged', (user, before, now) => {
     if (user === session.renderUid) step('receiving ' + now);
     // Everything in the room is visible here, including this camera. Show only the edited picture.
-    if (user === session.renderUid && now === subscribed) engine.setRemoteViewConfig(output, user, camera);
+    if (!ended && user === session.renderUid && now === subscribed) {
+      Promise.resolve(engine.setRemoteViewConfig(output, user, camera)).catch(() => {
+        step('could not attach edited video'); end('failed');
+      });
+    }
   });
   engine.on('bye', code => { step('room ended ' + code); end('closed'); });
   output.addEventListener('playing', () => {
     if (playing || ended) return;
     playing = true;
+    document.removeEventListener('securitypolicyviolation', blocked);
     clearTimeout(starting);
     record();
     onPicture();
   });
 
-  join().catch(error => { step('stopped: ' + problem(error)); end('failed'); });
   async function join() {
     engine.setChannelProfile('communication');
     // Vidu edits only the picture, so the microphone stays off.
     await engine.publishLocalAudioStream(false);
+    await engine.publishLocalVideoStream(false);
     engine.setDefaultSubscribeAllRemoteAudioStreams(false);
     await engine.setLocalViewConfig(preview, camera);
     await engine.startPreview();
@@ -99,7 +138,6 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
     await engine.joinChannel(session.rtc.token, session.rtc.userId);
     step('joined');
     if (!ended) await engine.publishLocalVideoStream(true);
-    step('camera shared');
   }
 
   function record() {
@@ -135,6 +173,7 @@ export function joinLive({ Engine, session, output, preview, onPicture, onEnd })
     ended = true;
     clearTimeout(starting);
     clearTimeout(retry);
+    document.removeEventListener('securitypolicyviolation', blocked);
     const told = send(5, { hangup: { hangup_reason: 'user_hangup' } }) > 0;
     changes.forEach(resolve => resolve(false));
     finishRecording();

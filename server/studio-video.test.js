@@ -3,17 +3,16 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { videoProblem, videoSeconds } from '../public/studio-video.js';
 
-test('only the studio page can connect to the documented Alibaba video hosts', async () => {
+test('only the studio page can connect to regional Alibaba video hosts', async () => {
   const { headers } = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
   const rules = headers.flatMap(({ source, headers: values }) => values
     .filter(({ key }) => key === 'Content-Security-Policy')
     .map(({ value }) => ({ source, connections: value.match(/(?:^|;\s*)connect-src\s+([^;]+)/)?.[1].split(/\s+/) ?? [] })));
   const studio = rules.find(({ source }) => source === '/:path(studio|studio\\.html)');
   assert.ok(studio);
-  for (const host of ['r5-rtcpub.media-sh.alivecdn.com', 'r5-rtcsub.media-sh.alivecdn.com', 'rsdk-rtcsub.data.alivecdn.com']) {
-    assert.deepEqual(rules.filter(({ connections }) => connections.includes('https://' + host)), [studio]);
-  }
-  assert.ok(!studio.connections.includes('https://*.alivecdn.com'));
+  assert.deepEqual(rules.filter(({ connections }) => connections.some(host => host.includes('alivecdn.com'))), [studio]);
+  assert.ok(studio.connections.includes('https://*.alivecdn.com'));
+  assert.ok(!studio.connections.some(host => ['*', 'https:', 'wss:'].includes(host)));
 });
 
 const box = (type, body) => {

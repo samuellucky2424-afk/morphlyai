@@ -12,11 +12,11 @@ import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './
 import { demoChatAdvice } from './providers.js';
 import { createPayments, sandboxBachsEnv } from './payments.js';
 import { imageRequestLimit, requestJson, send, validateRun, PreviewError, uuid } from './preview-http.js';
-import { adminReport, grantWalletCredits, inviteCode, isAdmin, recordReferral, saveFeedback } from './admin.js';
+import { inviteCode, recordReferral, saveFeedback } from './admin.js';
 import { authCookie, createAuthLinks, newPassword, normalizedEmail, normalizedName } from './auth-links.js';
 import { applyEdit, buildSummary, editSummary, findPart } from '../public/artifact.js';
 import { createSitePictures, planPictures } from './site-pictures.js';
-import { claimSignupBonus, manageRunpodBudget, privateKey, promoEmail, requestNetwork } from './growth.js';
+import { claimSignupBonus, privateKey, promoEmail, requestNetwork } from './growth.js';
 
 const initialCredits = 8000;
 const idleMinutes = 15;
@@ -1338,7 +1338,6 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         return authentication(request, route, url.origin);
       }
       const account = await accountFor(request);
-      if (!account && route.startsWith('admin/')) throw new PreviewError(401, 'Sign in to your Morphly workspace.');
       if (!account && route === 'session' && request.method === 'GET' && live) {
         return send({ account: null, authAvailable: true, live, authLinks: url.origin === mainAuthOrigin });
       }
@@ -1346,17 +1345,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (request.headers.has('x-morphly-workspace') && request.headers.get('x-morphly-workspace') !== account.id) {
         throw new PreviewError(409, 'Your session changed. Reload Morphly.');
       }
-      if (route.startsWith('admin/')) {
-        if (live && route === 'admin/gpu-budget' && ['GET', 'POST'].includes(request.method)) {
-          if (!await database(sql => isAdmin(sql, account.id))) throw new PreviewError(403, 'Admin access is required.');
-          return manageRunpodBudget(request, account.id, database);
-        }
-        if (live && route === 'admin/grant' && request.method === 'POST') {
-          return grantWalletCredits(request, account.id, database, ensureWallet);
-        }
-        if (!live || request.method !== 'GET') throw new PreviewError(404, 'Report unavailable.');
-        return adminReport({ route, params: url.searchParams, owner: account.id, database, env, transport });
-      }
+      // The admin dashboard is a separate application with its own backend; this public site exposes
+      // no admin surface. Any /api/admin/* path falls through to the 404 at the end of the router.
       if (live && route === 'referrals/code' && request.method === 'GET') {
         return send(await database(async sql => ({
           code: await inviteCode(sql, account.id),
@@ -1374,7 +1364,6 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           history: !url.searchParams.has('wallet') ? await readHistory(account.id) : null,
           wallet: await walletSnapshot(account.id),
           ...(live ? {
-            admin: !url.searchParams.has('wallet') && await database(sql => isAdmin(sql, account.id)),
             model: await modelSnapshot(account.id),
             pack: hasModelAccess(account.id) ? payments.pack : null,
             topUp: hasModelAccess(account.id) ? payments.topUp : null,

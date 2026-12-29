@@ -113,7 +113,6 @@ let enhancement = null;
 let editDraft = null;
 let drawerOpen = false;
 const launchParams = new URLSearchParams(location.search);
-const adminLogin = launchParams.get('next') === 'admin';
 const referral = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(launchParams.get('ref') || '')
   ? launchParams.get('ref') : null;
 let requestedMode = launchParams.get('mode');
@@ -1282,7 +1281,6 @@ function loadWorkspace(session) {
   paymentTopUp = session.topUp || null;
   previewModel = session.provider === 'runpod' ? session.modelName : null;
   el('open-memory').hidden = !session.memoryAvailable;
-  el('menu-admin').hidden = !session.admin;
   el('menu-feedback').hidden = !liveMode || !account;
   el('wallet-kind').textContent = liveMode ? 'Live' : 'Demo';
   el('wallet-description').textContent = liveMode ? 'Live credits and recent usage' : 'Demo credits and recent usage';
@@ -1602,7 +1600,6 @@ el('menu-updates').addEventListener('click', () => openAccountDialog('updates-di
 el('menu-profile').addEventListener('click', () => openAccountDialog('account-dialog'));
 el('menu-settings').addEventListener('click', () => openAccountDialog('settings-dialog'));
 el('menu-help').addEventListener('click', () => openAccountDialog('help-dialog'));
-el('menu-admin').addEventListener('click', () => location.assign('/admin'));
 el('menu-feedback').addEventListener('click', () => {
   el('feedback-status').textContent = '';
   openAccountDialog('feedback-dialog');
@@ -1725,7 +1722,7 @@ el('auth-form').addEventListener('submit', async event => {
       setAuthStatus('Check your email to confirm the account, then log in.');
     } else {
       if (result.account?.name) writeStorage(localStorage, 'morphly-account-name:' + result.account.id, result.account.name);
-      refreshAfterAuth(adminLogin ? '/admin' : undefined);
+      refreshAfterAuth();
     }
   } catch (error) {
     if (reset && (error.status === 400 || error.status === 401)) showAuth('forgot');
@@ -1993,7 +1990,7 @@ try {
     if (authReturn === 'password-updated') setAuthStatus('Password updated. Log in with your new password.');
     else if (authReturn === 'reset-expired') setAuthError('Open the reset link in the browser where you requested it, or request a new link.');
     else setAuthError('Google sign-in could not finish. Try again.');
-  } else if (!account && liveMode && (adminLogin || referral)) showAuth(adminLogin ? 'login' : 'signup');
+  } else if (!account && liveMode && referral) showAuth('signup');
   if (busy) void runJob(busy);
   if (liveMode && modelState?.job?.status === 'pending') void startModel();
   if (liveMode) {

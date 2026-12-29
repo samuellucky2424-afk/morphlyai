@@ -54,3 +54,47 @@ export function videoCreditsFromVidu(credits) {
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.max(1, Math.ceil(n * morphlyPerViduCredit));
 }
+
+// ---- Creative Studio "Solution" tools (separate Vidu endpoints) -------------------------------
+// These tools don't run on viduq4-preview's per-second video rates; each Vidu solution has its own
+// per-second pricing (https://platform.vidu.com/docs/overview/pricing). We reserve up front from
+// these rates and the output's duration, then settle at the credits Vidu actually reports (capped
+// at the reservation), exactly like the video tools. Rates are deliberately conservative (rounded
+// up / to the higher published tier) so the hold is never short; over-holding is refunded on settle.
+export const studioRates = {
+  mv: { '540p': 6, '720p': 8, '1080p': 10 },            // One-click AI-MV V1
+  dramaads: { '540p': 20, '720p': 30, '1080p': 40 },     // Short Drama Ads template (conservative)
+  shortplay: { '720p': 30, '1080p': 40 },                // Narrated Drama (conservative)
+  trending: { '540p': 12, '720p': 16, '1080p': 24 },     // One-click Trending Replicate
+};
+
+// How each tool's output length is bounded, and the default used when a length isn't known yet.
+export const studioDurationLimits = {
+  mv: { min: 10, max: 300, default: 30 },                // follows the uploaded audio
+  dramaads: { min: 4, max: 30, default: 15 },            // user-chosen
+  shortplay: { min: 10, max: 900, default: 60 },         // follows the script (~400 chars/min)
+  trending: { min: 5, max: 180, default: 15 },           // follows the source video
+};
+
+// Clamp a solution tool's output length (seconds) to its accepted range.
+export function studioSeconds(mode, seconds) {
+  const limit = studioDurationLimits[mode];
+  if (!limit) return null;
+  const n = Math.round(Number(seconds));
+  if (!Number.isFinite(n)) return limit.default;
+  return Math.min(limit.max, Math.max(limit.min, n));
+}
+
+// Estimate a narrated-drama script's spoken length: roughly 400 characters per minute.
+export function scriptSeconds(text) {
+  const chars = typeof text === 'string' ? text.trim().length : 0;
+  return studioSeconds('shortplay', Math.ceil((chars / 400) * 60) || studioDurationLimits.shortplay.min);
+}
+
+// Morphly credits to reserve for a solution tool, or null if the tool/resolution is unknown.
+export function studioReserveCredits(mode, resolution, seconds) {
+  const rate = studioRates[mode]?.[resolution];
+  const clamped = studioSeconds(mode, seconds);
+  if (!rate || clamped == null) return null;
+  return Math.max(1, Math.ceil(rate * clamped * morphlyPerViduCredit));
+}

@@ -1,8 +1,9 @@
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoDurations, videoAspects } from '../public/studio-pricing.js';
-import { studioTool, studioEndpoint, studioTools, studioToolOrder } from '../public/studio-tools.js';
+import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoDurations, videoAspects,
+  studioReserveCredits, scriptSeconds } from '../public/studio-pricing.js';
+import { studioTool, studioEndpoint, studioTools, studioToolOrder, isStudioVideoTool } from '../public/studio-tools.js';
 import { createVidu, viduModels, viduSettled, viduVideo, viduCredits } from './vidu.js';
 import { createStudioStore } from './studio-store.js';
 import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
@@ -441,6 +442,19 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     };
   }
 
+  // Morphly credits to reserve for a Creative Studio run. The video tools price per second on the
+  // viduq4-preview rates; the solution tools (Short Drama Ads, MV, Short Play) have their own
+  // per-second rates and get their length from, respectively, the chosen duration, the uploaded
+  // audio, and the script. Reservations are conservative; settle always charges Vidu's actual cost.
+  function studioReserveFor(run) {
+    if (isStudioVideoTool(run.mode)) return videoCredits(studioVideoModel, run.resolution, run.duration);
+    if (run.mode === 'dramaads') return studioReserveCredits('dramaads', run.resolution, run.duration);
+    if (run.mode === 'mv') return studioReserveCredits('mv', run.resolution, run.audioSeconds);
+    if (run.mode === 'shortplay') return studioReserveCredits('shortplay', run.resolution, scriptSeconds(run.scriptContent));
+    if (run.mode === 'trending') return studioReserveCredits('trending', run.resolution, run.videoSeconds);
+    return null;
+  }
+
   async function modelSnapshot(owner) {
     const available = hasModelAccess(owner);
     if (hosted) return {
@@ -477,7 +491,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const activation = run.purpose === 'activation';
     const studio = Boolean(studioTool(run.mode));
     if (studio && !vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
-    const credits = studio ? videoCredits(studioVideoModel, run.resolution, run.duration)
+    const credits = studio ? studioReserveFor(run)
       : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
       : activation ? activationCost : modes[run.mode].reserve;
     if (studio && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
@@ -744,21 +758,48 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   // Creative Studio video. Vidu is a separate create-then-poll provider, kept apart from the Runpod
   // text/image path (as the experiential provider is): dispatchVideo submits, inspectVideo polls.
-  async function dispatchVideo(owner, id, run) {
-    const endpoint = studioEndpoint(run.mode, run.source, run.images?.length ?? 0);
-    const [claimed] = await database(sql => sql`
-      update morphly_workspace.runs set status = 'dispatching',
-        dispatch_input = ${sql.json({ mode: run.mode, endpoint, resolution: run.resolution, duration: run.duration, sentAt: Date.now() })}
-      where id = ${id} and status = 'reserved' returning id
-    `);
-    if (!claimed) return;
-    try {
-      const task = await vidu.submit({
-        endpoint, model: viduModels[run.mode] ?? studioVideoModel, images: run.images, prompt: run.prompt,
+  // Submit a Creative Studio run to Vidu. Each tool calls a different Vidu endpoint (see
+  // server/studio-tools.js and server/vidu.js) but all are polled the same way by reconcileVideo.
+  function submitStudio(run) {
+    const tool = studioTool(run.mode);
+    if (isStudioVideoTool(run.mode)) {
+      return vidu.submit({
+        endpoint: studioEndpoint(run.mode, run.source, run.images?.length ?? 0),
+        model: viduModels[run.mode] ?? studioVideoModel, images: run.images, prompt: run.prompt,
         duration: run.duration, resolution: run.resolution, aspect: run.aspect,
         // A talking avatar is pointless without sound, so audio is always on for it.
         audio: run.mode === 'avatar' ? true : run.audio, seed: run.seed,
       });
+    }
+    if (run.mode === 'dramaads') return vidu.submitDramaAds({
+      duration: run.duration, prompt: run.prompt, images: run.images, aspect: run.aspect,
+      resolution: run.resolution, bgm: run.bgm, seed: run.seed,
+    });
+    if (run.mode === 'mv') return vidu.submitMv({
+      images: run.images, audio: run.track, prompt: run.prompt, aspect: run.aspect, resolution: run.resolution,
+      quality: run.mvQuality, lipSync: run.lipSync, addSubtitle: run.addSubtitle, language: run.language,
+    });
+    if (run.mode === 'shortplay') return vidu.submitNarrated({
+      scriptName: run.scriptName, scriptContent: run.scriptContent, assets: run.assets, resolution: run.resolution,
+      aspect: run.aspect, style: run.style, language: run.language, ttsSpeed: run.ttsSpeed,
+      lipsync: run.lipsync, addSubtitle: run.addSubtitle,
+    });
+    if (run.mode === 'trending') return vidu.submitTrending({
+      video: run.video, images: run.images, prompt: run.prompt, aspect: run.aspect,
+      resolution: run.resolution, removeAudio: run.removeAudio,
+    });
+    throw new PreviewError(400, (tool?.name || 'This tool') + ' isn’t available yet.');
+  }
+
+  async function dispatchVideo(owner, id, run) {
+    const [claimed] = await database(sql => sql`
+      update morphly_workspace.runs set status = 'dispatching',
+        dispatch_input = ${sql.json({ mode: run.mode, resolution: run.resolution, duration: run.duration ?? null, sentAt: Date.now() })}
+      where id = ${id} and status = 'reserved' returning id
+    `);
+    if (!claimed) return;
+    try {
+      const task = await submitStudio(run);
       await database(sql => sql`
         update morphly_workspace.runs set status = 'submitted', provider_job_id = ${task}
         where id = ${id} and status in ('dispatching','unknown')
@@ -849,13 +890,17 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
     const studio = studioTool(run.mode);
     if (studio) {
+      // validateRun has already checked the per-tool body; this guards availability and the
+      // image-based tools' image count. Solution tools (MV, Short Play, …) carry their own media.
       if (!vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
       if (!studio.wired) throw new PreviewError(400, studio.name + ' isn’t available yet.');
-      if (!run.images || run.images.length < 1 || run.images.length > studio.maxImages) {
-        throw new PreviewError(400, studio.maxImages === 1 ? 'Attach one image.' : 'Attach 1 to ' + studio.maxImages + ' images.');
-      }
-      if (run.mode === 'video' && run.source !== 'reference' && run.images.length !== 1) {
-        throw new PreviewError(400, 'Image to video takes exactly one image.');
+      if (isStudioVideoTool(run.mode)) {
+        if (!run.images || run.images.length < 1 || run.images.length > studio.maxImages) {
+          throw new PreviewError(400, studio.maxImages === 1 ? 'Attach one image.' : 'Attach 1 to ' + studio.maxImages + ' images.');
+        }
+        if (run.mode === 'video' && run.source !== 'reference' && run.images.length !== 1) {
+          throw new PreviewError(400, 'Image to video takes exactly one image.');
+        }
       }
     }
     if (hosted) {

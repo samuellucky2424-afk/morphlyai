@@ -10,3 +10,29 @@
 .film-icon.generating{border-style:dashed;animation:studio-spin 1.1s linear infinite}
 .film-icon.generating b{font-size:26px}
 @keyframes studio-spin{to{transform:rotate(360deg)}}
+
+/* ---- Align Creative Studio with the main workspace design system (public/styles.css) ---------- */
+/* These overrides win over the preview palette above: same tokens, fonts, surfaces and theming as */
+/* the workspace, so the two pages read as one product. Theme follows :root[data-theme] (shared     */
+/* with the workspace via the morphly-theme-v1 key), not a body.dark class.                          */
+@font-face { font-family: "Instrument Serif"; src: url("/instrument-serif.woff2") format("woff2"); font-display: swap; }
+:root {
+  color-scheme: light;
+  --paper: #f9f8f4; --panel: #fffefd; --ink: #24211c; --muted: #666158; --line: #e6e2d9;
+  --soft: #ebe9e0; --primary: #27231e; --primary-text: #fcfaf5; --accent: #807644; --side: #f6f5ef;
+  --shadow: 0 22px 46px -26px #3d34275c, 0 2px 5px #3d342708;
+  --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --sans: "Inter", "Segoe UI", Arial, sans-serif;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #201f1b; --panel: #2b2923; --ink: #f6f1e7; --muted: #c3baab; --line: #3b3830;
+  --soft: #353229; --primary: #f1ebdb; --primary-text: #251f19; --accent: #d1bd78; --side: #24231e;
+  --shadow: 0 20px 42px -28px #000a;
+}
+body::before { display: none !important; }
+:root[data-theme="dark"] .brand-logo { filter: brightness(0) invert(1); }
+.intro h1 { letter-spacing: -1px; }
+/* Audio track chip (Music Video) — a file chip with a note glyph instead of an image thumbnail. */
+.file-chip.audio-chip { align-items: center; }
+.audio-chip .audio-mark { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: var(--soft); color: var(--accent); font-size: 16px; flex: 0 0 auto; }

@@ -62,6 +62,7 @@
     { "source": "/api/jobs", "destination": "/api/gateway?route=jobs" },
     { "source": "/api/jobs/:id", "destination": "/api/gateway?route=jobs/:id" },
     { "source": "/api/jobs/:id/cancel", "destination": "/api/gateway?route=jobs/:id/cancel" },
+    { "source": "/api/prices", "destination": "/api/gateway?route=prices" },
     { "source": "/api/studio/creations", "destination": "/api/gateway?route=studio/creations" },
     { "source": "/api/studio/upload", "destination": "/api/gateway?route=studio/upload" },
     { "source": "/api/memory", "destination": "/api/gateway?route=memory" }

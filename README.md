@@ -44,7 +44,7 @@ With live mode enabled, set `MORPHLY_TEXT_PROVIDER=experiential` and store `EXPL
 
 Experiential usage is charged at three times the provider-reported USD cost. One credit represents USD 0.01 during testing. The ledger supports fractional credits and settles the charge and release in one transaction. An ambiguous completion is never resubmitted. A response whose usage is delayed remains pending while Morphly looks up the settled cost.
 
-The wallet supports one-time Bachs top-ups from 500 through 250,000 whole credits. In production, set `BACHS_TOPUP_CURRENCY=NGN` and `BACHS_TOPUP_MINOR_PER_CREDIT=1400` for ₦14 per credit, starting at ₦7,000 for 500 credits. Once `20261229180000_morphly_credit_price.sql` has been run, the price set in the admin app replaces `BACHS_TOPUP_MINOR_PER_CREDIT` for NGN, and Creative Studio credit costs follow it so videos keep the same naira price. NGN checkout requests Nigerian card and bank transfer.
+The wallet supports one-time Bachs top-ups from 500 through 250,000 whole credits. In production, set `BACHS_TOPUP_CURRENCY=NGN` and `BACHS_TOPUP_MINOR_PER_CREDIT=1400` for ₦14 per credit, starting at ₦7,000 for 500 credits. Once `20261229180000_morphly_credit_price.sql` has been run, the price set in the admin app replaces `BACHS_TOPUP_MINOR_PER_CREDIT` for NGN. Every credit cost follows it, so requests and videos keep the same naira price: the amounts in `public/modes.js`, `MORPHLY_ACTIVATION_CREDITS` and the token rate are for ₦14 per credit, and the server converts them. Each request is charged at the price when it started. The public pricing page loads the current prices from `/api/prices`. NGN checkout requests Nigerian card and bank transfer.
 
 ### Creative Studio: Video Edit
 

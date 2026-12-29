@@ -220,10 +220,11 @@ export function validateRun(body) {
     }
     runImages = images;
   }
+  // The most credits the page showed. It can stop a request after a price change but never sets the charge.
+  if (body.maxCredits !== undefined && (!Number.isSafeInteger(body.maxCredits) || body.maxCredits < 1)) {
+    throw new PreviewError(400, 'The credit limit is invalid.');
+  }
   if (studio) {
-    if (body.maxCredits !== undefined && (!Number.isSafeInteger(body.maxCredits) || body.maxCredits < 1)) {
-      throw new PreviewError(400, 'The credit limit is invalid.');
-    }
     studioFields = validateStudio(studio, body, prompt);
     if (studioFields.images) { runImages = studioFields.images; delete studioFields.images; }
     if ('prompt' in studioFields) { if (studioFields.prompt) finalPrompt = studioFields.prompt; delete studioFields.prompt; }
@@ -245,7 +246,7 @@ export function validateRun(body) {
     ...(body.quality !== undefined ? { quality: body.quality } : {}),
     ...(runImages && { images: runImages }),
     ...(studioFields || {}),
-    ...(studio && body.maxCredits !== undefined && { maxCredits: body.maxCredits }),
+    ...(body.maxCredits !== undefined && { maxCredits: body.maxCredits }),
     ...(edit && { edit: { section: edit.section, type: edit.type, item: edit.item, piece: edit.piece, label: edit.label } }),
   };
 }

@@ -31,6 +31,7 @@ const staticFiles = new Map([
   ['/refunds', 'refunds.html', 'text/html; charset=utf-8'],
   ['/marketing.css', 'marketing.css', 'text/css; charset=utf-8'],
   ['/marketing.js', 'marketing.js', 'text/javascript; charset=utf-8'],
+  ['/pricing.js', 'pricing.js', 'text/javascript; charset=utf-8'],
   ['/manifest.webmanifest', 'manifest.webmanifest', 'application/manifest+json'],
   ['/morphly-icon-32.png', 'morphly-icon-32.png', 'image/png'],
   ['/morphly-icon-180.png', 'morphly-icon-180.png', 'image/png'],

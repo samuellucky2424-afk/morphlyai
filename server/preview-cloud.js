@@ -2,12 +2,12 @@ import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypt
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
 import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoDurations, videoAspects,
-  studioReserveCredits, scriptSeconds, liveCredits, liveMarkup } from '../public/studio-pricing.js';
+  studioReserveCredits, scriptSeconds, defaultCreditPrice, liveCredits, liveMarkup } from '../public/studio-pricing.js';
 import { videoSeconds, videoProblem, maxVideoBytes } from '../public/studio-video.js';
 import { studioTool, studioEndpoint, studioTools, studioToolOrder, isStudioVideoTool } from '../public/studio-tools.js';
 import { createVidu, viduModels, viduSettled, viduVideo, viduCredits } from './vidu.js';
 import { createStudioStore } from './studio-store.js';
-import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
+import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, creditsAt, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
 import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
@@ -439,10 +439,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   // What Creative Studio offers, or false when it is not configured. The browser also imports the
   // tool catalog statically (public/studio-tools.js); this echoes the server's view so the page
   // reflects what the backend will actually accept.
-  async function studioOptions() {
+  function studioOptions(creditPrice) {
     if (!vidu) return false;
     return {
-      creditPrice: await payments.creditPrice(),
+      creditPrice,
       model: studioVideoModel, durations: videoDurations, aspects: videoAspects,
       tools: studioToolOrder.map(id => ({ id, wired: studioTools[id].wired, resolutions: studioTools[id].resolutions })),
     };
@@ -465,19 +465,40 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     return null;
   }
 
+  // What a request on Morphly's own model costs, from the price per credit set in the admin app. The
+  // browser shows these amounts but never sends one that is charged.
+  const holds = creditPrice => Object.fromEntries(Object.entries(modes).filter(([, mode]) => mode.reserve)
+    .map(([id, mode]) => [id, creditsAt(mode.reserve, creditPrice)]));
+
+  // The charge for a finished request, at the price when it started and never above its hold.
+  async function chargeFor(row, amount) {
+    return Math.min(creditsAt(amount, await requestPrice(row.created_at)), Number(row.reserved));
+  }
+  // Demo requests spend test credits, which have no price.
+  const requestPrice = async at => live ? payments.creditPrice(at) : defaultCreditPrice;
+
+  // Prices for the public pricing page.
+  async function prices() {
+    const creditPrice = await payments.creditPrice();
+    const { code, ...credits } = holds(creditPrice); // Code isn't open to everyone.
+    return send({ topUp: await payments.topUp(), ...(!hosted && { credits, start: creditsAt(activationCost, creditPrice) }) },
+      200, { 'Cache-Control': 'public, max-age=60, s-maxage=60' });
+  }
+
   async function modelSnapshot(owner) {
     const available = hasModelAccess(owner);
+    const creditPrice = await requestPrice();
     if (hosted) return {
-      available, hosted: true, research: available, images: false, video: await studioOptions(), state: available ? 'ready' : 'unavailable',
+      available, hosted: true, research: available, images: false, video: studioOptions(creditPrice), state: available ? 'ready' : 'unavailable',
       ...(available ? { defaultQuality, qualities: qualityTiers.map(tier => ({
         id: tier.id, label: tier.label,
         reserves: Object.fromEntries(['chat', 'reason', 'research', 'build'].map(mode => [mode, reserveFor(tier, mode)])),
       })) } : {}),
     };
     const base = {
-      available, cost: activationCost, idleMinutes,
+      available, cost: creditsAt(activationCost, creditPrice), idleMinutes,
       research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
-      code: hasCodeAccess(owner), vision: available, video: await studioOptions(),
+      code: hasCodeAccess(owner), vision: available, video: studioOptions(creditPrice), holds: holds(creditPrice),
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {
@@ -502,12 +523,12 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const activation = run.purpose === 'activation';
     const studio = Boolean(studioTool(run.mode));
     if (studio && !vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
-    const creditPrice = studio ? await payments.creditPrice() : undefined;
+    const creditPrice = studio ? await payments.creditPrice() : hosted ? undefined : await requestPrice();
     const credits = studio ? studioReserveFor(run, creditPrice)
       : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
-      : activation ? activationCost : modes[run.mode].reserve;
+      : creditsAt(activation ? activationCost : modes[run.mode].reserve, creditPrice);
     if (studio && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
-    if (studio && credits > run.maxCredits) throw new PreviewError(409, 'The price has changed. Reload the page to see the new one.');
+    if (credits > run.maxCredits) throw new PreviewError(409, 'The price has changed. Reload the page to see the new one.');
     const provider = studio ? 'vidu' : hosted ? 'experiential' : paid ? 'runpod' : 'demo';
     const endpoint = studio ? vidu.endpoint : hosted ? run.model : paid ? inference.endpoint : null;
     return database(async sql => {
@@ -1113,7 +1134,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (hosted) throw new PreviewError(409, 'Hosted models are ready without activation.');
     if (!hasModelAccess(owner)) throw new PreviewError(503, 'The live model is temporarily unavailable.');
     const body = await requestJson(request, 1024);
-    if (!uuid.test(body?.requestId || '') || body?.cost !== activationCost) {
+    if (!uuid.test(body?.requestId || '') || body?.cost !== creditsAt(activationCost, await payments.creditPrice())) {
       throw new PreviewError(400, 'Refresh Morphly to confirm the activation cost.');
     }
     const run = { requestId: body.requestId, mode: 'chat', purpose: 'activation' };
@@ -1190,7 +1211,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (drawing) {
       await startDrawing(row, drawing, activityTime(row, provider), steps);
     } else if (text) {
-      await settle(row.id, 'complete', modes.code.charge, { text, steps,
+      await settle(row.id, 'complete', await chargeFor(row, modes.code.charge), { text, steps,
         ...(answerLimitReached(provider.output, 'code') && { truncated: true }) }, activityTime(row, provider));
     } else if (provider.status === 'CANCELLED') {
       await settle(row.id, 'cancelled', 0, { steps });
@@ -1285,9 +1306,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   async function finishDrawing(row, stop) {
     const { drawing, activityAt, drawingSteps: steps } = row.dispatch_input;
     // A picture alone costs the same as a Chat message, whichever mode it was asked in.
-    const charge = steps || !['code', 'research', 'build'].includes(row.mode) ? modes[row.mode].charge : modes.chat.charge;
+    const amount = steps || !['code', 'research', 'build'].includes(row.mode) ? modes[row.mode].charge : modes.chat.charge;
     const made = await sitePictures.collect(row.dispatch_input, stop);
     if (!made) return;
+    const charge = await chargeFor(row, amount);
     if (!made.drawing) {
       await settle(row.id, stop ? 'cancelled' : 'failed', 0, stop ? null
         : { error: 'The image could not be made. Try describing it another way. Your reserved credits were returned.' }, activityAt);
@@ -1315,9 +1337,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const rows = Object.entries(made).map(([name, picture]) => ({ id: randomUUID(), name, ...picture }));
     const pictures = { ...page.pictures, ...Object.fromEntries(rows.map(picture => [picture.name, picture.id])) };
     if (Object.keys(pictures).length) page.pictures = pictures;
+    const charge = await chargeFor(row, modes.build.charge);
     await database(async sql => {
       const [settled] = await sql`
-        select morphly_workspace.settle_run(${row.id}, 'complete', ${modes.build.charge},
+        select morphly_workspace.settle_run(${row.id}, 'complete', ${charge},
           ${sql.json({ text: pageSummary(row, page), artifact: page })}) as applied
       `;
       if (!settled.applied) return;
@@ -1409,9 +1432,9 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       }
       const activityAt = activityTime(row, provider);
       const credits = row.purpose === 'activation' ? Number(row.reserved)
-        : row.dispatch_input?.picture ? modes.chat.charge
-        : row.mode === 'image' ? 48
-        : tokenCharge(usageTokens(provider.output), modes[row.mode].charge, Number(row.reserved));
+        : row.dispatch_input?.picture ? await chargeFor(row, modes.chat.charge)
+        : row.mode === 'image' ? await chargeFor(row, 48)
+        : tokenCharge(usageTokens(provider.output), modes[row.mode].charge, Number(row.reserved), await requestPrice(row.created_at));
       await settle(row.id, 'complete', credits, output, activityAt);
     } else if (provider.status === 'IN_PROGRESS' && row.dispatch_input?.researchProfile && !cancel) {
       const stage = currentResearchStage(await inference.stream(row.provider_job_id, row.endpoint_id).catch(() => null));
@@ -1429,6 +1452,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       `);
     } else if (provider.status === 'CANCELLED' && row.dispatch_input?.fastChat) {
       // A requested stop preserves and charges only a response whose text was already delivered.
+      const charge = await chargeFor(row, modes.chat.charge);
       await database(async sql => {
         await sql`select 1 from morphly_workspace.wallets
           where owner_id = ${row.owner_id} and environment = ${row.environment} for update`;
@@ -1437,7 +1461,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         if (!current) return;
         const partial = current.dispatch_input?.partial;
         await sql`select morphly_workspace.settle_run(${row.id}, ${partial ? 'complete' : 'cancelled'},
-          ${partial ? modes.chat.charge : 0}, ${partial ? sql.json({ text: partial, stopped: true }) : null})`;
+          ${partial ? charge : 0}, ${partial ? sql.json({ text: partial, stopped: true }) : null})`;
       });
     } else if (['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(provider.status)) {
       const stopped = provider.status === 'CANCELLED';
@@ -1518,6 +1542,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (['auth/login', 'auth/signup', 'auth/logout'].includes(route) && request.method === 'POST') {
         return authentication(request, route, url.origin);
       }
+      if (live && route === 'prices' && request.method === 'GET') return prices();
       const account = await accountFor(request);
       if (!account && route === 'session' && request.method === 'GET' && live) {
         return send({ account: null, authAvailable: true, live, authLinks: url.origin === mainAuthOrigin });

@@ -14,8 +14,8 @@
 //   mv        — a music video from images + an audio track (one-click AI-MV).
 //   trending  — re-create a trending video with your product/characters (trending replicate);
 //               needs a source-video upload, so it is gated until that pipeline ships.
-//   edit      — transform existing footage; Vidu only offers this via S3 real-time streaming (no
-//               async endpoint), so it is shown but not wired.
+//   edit      — transform an uploaded video (S3 Editing, offline) or a live camera (S3 Editing, real
+//               time; see public/studio-live.js), with up to two reference images.
 //   ecom      — paste a marketplace product link; there is no public API for the link scrape, so
 //               it is shown but not wired.
 
@@ -66,8 +66,8 @@ export const studioTools = Object.freeze({
   },
   edit: {
     id: 'edit', name: 'Video Edit', model: 'Morphly Edit', sub: 'Transform footage', icon: 'edit', api: 'edit',
-    title: 'Edit a video', description: 'Transform an existing video with a prompt and reference image.',
-    wired: false, maxImages: 2, resolutions: ['540p', '720p', '1080p'],
+    title: 'Edit a video', description: 'Transform a video or your live camera with a prompt and reference images.',
+    wired: true, maxImages: 2, resolutions: ['720p', '1080p', '2K'],
   },
   ecom: {
     id: 'ecom', name: 'E-commerce', model: 'Morphly E-commerce', sub: 'Product link to ad', icon: 'ads', api: 'ecom',

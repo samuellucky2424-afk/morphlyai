@@ -35,7 +35,7 @@ function wavSeconds(bytes, view) {
 }
 
 // The longest duration given by the movie header or any track header.
-function mp4Seconds(bytes, view, start, end) {
+export function mp4Seconds(bytes, view, start, end) {
   let longest = 0;
   for (let at = start; at + 8 <= end;) {
     const type = name(bytes, at + 4);

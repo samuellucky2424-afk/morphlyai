@@ -162,3 +162,43 @@ test('submitTrending requires a source video and one to seven images', async () 
   assert.equal(calls[0].body.video_url, 'https://v/clip.mp4');
   await assert.rejects(() => vidu.submitTrending({ video: '', images: ['data:image/png;base64,x'] }), /source video is required/);
 });
+
+test('submitEdit sends the video, prompt and images to the offline S3 editor', async () => {
+  const { transport, calls } = stubTransport({ body: { task_id: '900000000000000103', state: 'created' } });
+  const vidu = createVidu({ key: 'k', transport });
+  assert.equal(await vidu.submitEdit({ video: 'https://v.example.test/a.mp4', prompt: ' Snow ', images: ['data:a'], resolution: '2K', requestId: 'run-1' }), '900000000000000103');
+  assert.equal(calls[0].url, 'https://api.vidu.com/ent/s_editing/offline');
+  assert.equal(calls[0].options.headers['X-Request-ID'], 'run-1');
+  assert.deepEqual(calls[0].body, { model: 'vidu-s3', video: 'https://v.example.test/a.mp4', resolution: '2K', watermark: false,
+    actions: [{ time_s: 0, prompt: 'Snow', images: ['data:a'] }] });
+});
+
+test('createLive returns only what the browser needs, and refuses an incomplete session', async () => {
+  const body = { live: { id: '123', model: 'vidu-s3', live_duration: 600 }, client_secret: 's', render_uid: 'r', rtc: { token: 't', user_id: 'u', app_id: 'a' } };
+  const vidu = createVidu({ key: 'k', transport: stubTransport({ body }).transport });
+  assert.deepEqual(await vidu.createLive({ prompt: 'Snow', resolution: '720p' }),
+    { id: '123', secret: 's', renderUid: 'r', rtc: { token: 't', userId: 'u' }, maxSeconds: 600 });
+  const old = createVidu({ key: 'k', transport: stubTransport({ body: { ...body, live: { id: '123', model: 'vidu-s2' } } }).transport });
+  await assert.rejects(() => old.createLive({ prompt: 'Snow' }), /did not return a live session/);
+});
+
+test('endLive takes over the control connection and hangs up', async () => {
+  const sent = [];
+  class Socket extends EventTarget {
+    constructor(url, options) {
+      super();
+      assert.match(url, /^wss:\/\/api\.vidu\.com\/live\/s_editing\/realtime\/123\/stream\?conn_id=/);
+      assert.equal(options.headers.Authorization, 'Token k');
+      queueMicrotask(() => this.dispatchEvent(new Event('open')));
+    }
+    send(text) {
+      const message = JSON.parse(text);
+      sent.push(message.type);
+      if (message.type === 1) this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify({ type: 2, payload: { conn_init_ack: { success: true } } }) }));
+      if (message.type === 5) this.dispatchEvent(new Event('close'));
+    }
+    close() {}
+  }
+  await createVidu({ key: 'k', Socket }).endLive('123');
+  assert.deepEqual(sent, [1, 5]);
+});

@@ -4,7 +4,9 @@
 // dispatch → poll /api/jobs flow the workspace uses. Finished videos are stored in Supabase
 // Storage by the gateway and shown here; "My creations" lists every run the gateway has recorded.
 import { studioTools, studioToolOrder, isStudioVideoTool } from './studio-tools.js';
-import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem } from './studio-pricing.js';
+import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem, liveCredits, liveLimits, liveResolutions } from './studio-pricing.js';
+import { videoSeconds, videoProblem, maxVideoBytes } from './studio-video.js';
+import { prepareLive, joinLive } from './studio-live.js';
 import { audioSeconds } from './studio-audio.js';
 
 // Short Drama Ads accepts these exact durations (seconds); the gateway validates the same set.
@@ -34,7 +36,7 @@ const toolMeta = {
   ads: { verb: 'Generate ad', defaults: { product: '', prompt: '', duration: '8 seconds', resolution: '720p', ratio: '9:16', audio: true } },
   drama: { verb: 'Generate scene', defaults: { prompt: '', duration: '12 seconds', resolution: '720p', ratio: '16:9', audio: true } },
   avatar: { verb: 'Generate avatar', defaults: { speech: 'Write a script', prompt: '', direction: '', voice: 'Natural', duration: '8 seconds', resolution: '720p', ratio: '9:16', audio: true, consent: false } },
-  edit: { verb: 'Generate', defaults: { source: 'Upload video', prompt: '', effect: 'Background', duration: '5 seconds', resolution: '720p', ratio: 'Original', consent: false } },
+  edit: { verb: 'Edit video', defaults: { source: 'Upload video', prompt: '', effect: 'Background', limit: '2 minutes', resolution: '720p', consent: false } },
   dramaads: { verb: 'Generate drama ad', defaults: { prompt: '', duration: '15 seconds', resolution: '1080p', ratio: '16:9', bgm: true } },
   mv: { verb: 'Generate music video', defaults: { prompt: '', resolution: '1080p', ratio: '9:16', quality: 'Standard', lipSync: false, subtitle: false, language: '' } },
   shortplay: { verb: 'Generate drama', defaults: { title: '', script: '', resolution: '1080p', ratio: '9:16', style: '', language: 'English', speed: 'Normal', lipsync: true, subtitle: false } },
@@ -46,6 +48,7 @@ const toolById = id => modes.find(m => m.id === id);
 
 let account = null, wallet = null, serverTools = null, live = false, loaded = false;
 let selected = 'video', formState = {}, fileState = {}, creations = [], creationsFailed = false, following = null, creditPrice, currentPage = 'studio', busy = false, lastOutput = null, toastTimer;
+let liveSession = null; // The live camera edit in progress, if any.
 
 function mode() { return toolById(selected); }
 function state() { return formState[selected] ?? (formState[selected] = { ...mode().defaults }); }
@@ -59,10 +62,10 @@ function resolutionsFor(id) { return serverTools?.find(x => x.id === id)?.resolu
 // ---- session + wallet -------------------------------------------------------
 async function api(path, body) {
   // The poll that finds a finished video also copies it into storage, so job calls can be slow.
-  const options = { signal: AbortSignal.timeout(/^jobs/.test(path) ? 58000 : 12000), headers: {} };
+  const options = { signal: AbortSignal.timeout(/^(jobs|live)/.test(path) ? 58000 : /^studio\/upload/.test(path) ? 30000 : 12000), headers: {} };
   // The session is identified by the auth cookie. Only job and creation calls carry the workspace header, and
   // only once we know the account id — the server rejects a header that doesn't match the session.
-  if (/^(jobs|studio\/)/.test(path) && account?.id) options.headers['X-Morphly-Workspace'] = account.id;
+  if (/^(jobs|live|studio\/)/.test(path) && account?.id) options.headers['X-Morphly-Workspace'] = account.id;
   if (body) { options.method = 'POST'; options.headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
   const response = await fetch('/api/' + path, options);
   const result = await response.json().catch(() => ({}));
@@ -120,15 +123,19 @@ function estimate() {
   if (selected === 'shortplay') return st.script?.trim()
     ? finite(studioReserveCredits('shortplay', st.resolution, scriptSeconds(st.script, narrationSpeed(st)), { creditPrice })) : null;
   if (selected === 'trending') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('trending', st.resolution, s, { creditPrice })) : null; }
+  if (isLiveEdit()) return finite(liveCredits(limitSeconds(st), creditPrice));
+  if (selected === 'edit') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('edit', st.resolution, s, { creditPrice })) : null; }
   return null;
 }
+const isLiveEdit = () => selected === 'edit' && state().source === 'Live camera';
+const limitLabel = seconds => seconds === 60 ? '1 minute' : seconds / 60 + ' minutes';
+const limitSeconds = st => liveLimits.find(seconds => limitLabel(seconds) === st.limit) ?? liveLimits[0];
 function renderEstimate() {
   const wired = toolWired(selected);
   const cost = estimate();
   if (!wired) {
-    $('estimateValue').textContent = 'Real-time only';
-    $('estimateNote').textContent = selected === 'edit'
-      ? 'Video editing runs on Vidu’s real-time stream — coming soon.' : 'Coming soon.';
+    $('estimateValue').textContent = 'Not available yet';
+    $('estimateNote').textContent = 'Coming soon.';
     return;
   }
   if (!account) { $('estimateValue').textContent = 'Sign in to generate'; $('estimateNote').textContent = 'Open Morphly to sign in.'; return; }
@@ -136,13 +143,14 @@ function renderEstimate() {
     $('estimateValue').textContent = 'Credit estimate';
     $('estimateNote').textContent = selected === 'mv' ? 'Attach an audio track to see the price.'
       : selected === 'shortplay' ? 'Write a script to see the price.'
-      : selected === 'trending' ? 'Add a source video to see the price.'
+      : selected === 'trending' || selected === 'edit' ? 'Add a video to see the price.'
       : 'Choose a resolution and duration.';
     return;
   }
   $('estimateValue').textContent = 'Up to ' + cost.toLocaleString() + ' credits';
   const short = wallet && wallet.available < cost;
-  $('estimateNote').textContent = short ? 'Not enough credits — add more on Morphly.' : 'Charged only for what the video uses.';
+  $('estimateNote').textContent = short ? 'Not enough credits — add more on Morphly.'
+    : isLiveEdit() ? 'About ' + (cost / limitSeconds(state())).toFixed(1) + ' credits per second of edited video.' : 'Charged only for what the video uses.';
 }
 
 // ---- image encoding ---------------------------------------------------------
@@ -197,12 +205,23 @@ function composePrompt() {
     const voice = st.voice && st.voice !== 'Natural' ? ' Voice: ' + st.voice + '.' : '';
     return (say + voice + dir).trim();
   }
+  if (selected === 'edit') {
+    const [alone, withImage] = editInstructions[st.effect];
+    return ((files().reference?.length ? withImage : alone) + ' ' + st.prompt.trim()).trim();
+  }
   return st.prompt;
 }
+// What each editing type asks for, without and with a reference image. <Image1> is Vidu's name for it.
+const editInstructions = {
+  Background: ['Replace the background and keep the people and their movement unchanged.', 'Replace the background with the one in <Image1> and keep the people and their movement unchanged.'],
+  Outfit: ['Change the person’s outfit and keep everything else unchanged.', 'Change the person’s outfit to the one in <Image1> and keep everything else unchanged.'],
+  Style: ['Change the visual style of the whole video.', 'Change the whole video to the visual style of <Image1>.'],
+  Character: ['Replace the main character and keep their movement unchanged.', 'Replace the main character with the one in <Image1> and keep their movement unchanged.'],
+  Object: ['Edit only the object described here.', 'Replace the object described here with the one in <Image1>.'],
+};
 
 function validate() {
-  if (!toolWired(selected)) return selected === 'edit'
-    ? 'Video editing needs Vidu’s real-time streaming — it’s coming soon.' : 'This tool is coming soon.';
+  if (!toolWired(selected)) return 'This tool is coming soon.';
   if (!account) return 'Sign in on Morphly to generate.';
   const st = state(), f = files();
   const imgs = f.reference || [];
@@ -229,6 +248,11 @@ function validate() {
     if (st.title.trim().length > 20) return 'The title must be 20 characters or fewer.';
     if (!st.script?.trim()) return 'Write the drama script first.';
     if (scriptProblem(st.script)) return scriptProblem(st.script);
+  } else if (selected === 'edit') {
+    if (!isLiveEdit() && !f.video?.[0]) return 'Add a video to edit.';
+    if (!st.prompt.trim() && !imgs.length) return 'Describe the edit or add a reference image.';
+    if (!st.prompt.trim() && st.effect === 'Object') return 'Describe which object to change.';
+    if (!st.consent) return 'Confirm you have permission to edit this footage.';
   }
   const cost = estimate();
   if (cost == null) return selected === 'mv' ? 'Attach an audio track to price this.'
@@ -267,7 +291,42 @@ async function buildRequest() {
       ttsSpeed: narrationSpeed(st),
       lipsync: st.lipsync !== false, addSubtitle: st.subtitle === true };
   }
+  if (selected === 'edit') {
+    const edit = { ...base, ...await editRequest() };
+    return isLiveEdit() ? { ...edit, source: 'live', duration: limitSeconds(st) }
+      : { ...edit, source: 'upload', upload: await uploadVideo(files().video[0].file) };
+  }
   return base;
+}
+
+async function editRequest() {
+  const images = files().reference || [];
+  return { prompt: composePrompt().slice(0, 6000), ...(images.length && { images: await encodeAll(images) }) };
+}
+
+// Send a source video straight to storage, because it is too large for an API request.
+async function uploadVideo(file) {
+  const { upload, url } = await api('studio/upload', { type: videoType(file) });
+  await new Promise((resolve, reject) => {
+    const failed = (text, status = 400) => reject(Object.assign(new Error(text), { status }));
+    const request = new XMLHttpRequest();
+    request.open('PUT', url);
+    request.setRequestHeader('Content-Type', videoType(file));
+    request.upload.onprogress = event => {
+      if (event.lengthComputable) $('outputHint').textContent = 'Uploading your video… ' + Math.floor(event.loaded / event.total * 100) + '%';
+    };
+    request.onload = () => request.status < 300 ? resolve()
+      : failed(request.status === 413 || /exceeded the maximum/i.test(request.responseText)
+        ? 'That video is too large to upload. Use a shorter or smaller one.' : 'The video didn’t upload. Try again.');
+    request.onerror = () => failed('The upload was interrupted. Try again.');
+    request.send(file);
+  });
+  $('outputHint').textContent = 'Editing… this can take a few minutes.';
+  return upload;
+}
+// Some browsers leave the type of a MOV file empty.
+function videoType(file) {
+  return file.type || (/\.mov$/i.test(file.name) ? 'video/quicktime' : /\.(mp4|m4v)$/i.test(file.name) ? 'video/mp4' : '');
 }
 
 // A short label for "My creations" and the result meta, per tool.
@@ -281,6 +340,7 @@ async function generate() {
   const err = validate();
   if (err) { toast(err); return; }
   closeReview();
+  if (isLiveEdit()) return goLive();
   busy = true; lastOutput = null;
   let jobId = null;
   renderForm();
@@ -316,6 +376,87 @@ async function generate() {
     renderForm();
     loadCreations();
   }
+}
+
+// Run a live camera edit: hold the credits, join the session, then settle for the time used.
+async function goLive() {
+  busy = true; lastOutput = null;
+  renderForm();
+  $('outputHint').textContent = 'Starting your camera…';
+  $('downloadVideo').hidden = true;
+  $('previewStage').innerHTML = '<div class="live-stage"><video id="liveOutput" autoplay playsinline muted></video>' +
+    '<div class="live-wait" id="liveWait"><strong>Connecting…</strong><p>This can take up to a minute. You aren’t charged until the edited picture starts.</p></div>' +
+    '<video id="livePreview" class="live-self" autoplay playsinline muted aria-label="Your camera"></video>' +
+    '<div class="live-bar"><span id="liveTime" role="timer">Connecting</span><button type="button" id="liveEnd">End session</button></div></div>';
+  $('previewStage').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  let clock, jobId = null;
+  try {
+    const Engine = await prepareLive();
+    const result = await api('live', await buildRequest());
+    jobId = following = result.job.id;
+    const limit = result.live.seconds;
+    const outcome = await new Promise(resolve => {
+      let startedAt = 0;
+      const session = joinLive({ Engine, session: result.live, output: $('liveOutput'), preview: $('livePreview'), onEnd: resolve,
+        onPicture() {
+          startedAt = Date.now();
+          $('liveWait').hidden = true;
+          $('outputHint').textContent = 'You’re live. Change the edit at any time.';
+          const tick = () => {
+            const seconds = Math.floor((Date.now() - startedAt) / 1000);
+            $('liveTime').textContent = clockTime(seconds) + ' / ' + clockTime(limit);
+            if (seconds >= limit) session.end('limit');
+          };
+          tick(); clock = setInterval(tick, 500);
+          renderForm();
+        } });
+      liveSession = { ...session, isPlaying: () => startedAt > 0 };
+      $('liveEnd').onclick = () => session.end('user');
+      renderForm();
+    });
+    clearInterval(clock);
+    $('liveTime').textContent = 'Ending…'; $('liveEnd').hidden = true;
+    const recording = await liveSession.recording;
+    liveSession = null;
+    // If the page couldn't tell Vidu to stop, the server does.
+    if (!outcome.told) await api('jobs/' + jobId + '/cancel', {}).catch(() => {});
+    renderForm();
+    $('outputHint').textContent = 'Session ended. Working out the credits used…';
+    const job = await settledJob(result.job);
+    if (recording) {
+      lastOutput = { video: URL.createObjectURL(recording), file: 'morphly-live-edit.' + (recording.type.includes('mp4') ? 'mp4' : 'webm') };
+      renderResult(lastOutput);
+    } else renderPreview();
+    toast(job.status === 'complete'
+      ? (outcome.reason === 'audit' ? 'The edit didn’t pass the content check, so the session ended. ' : 'Session ended. ') + Number(job.charged).toLocaleString() + ' credits used.'
+      : job.output?.error || 'The live session ended. Your reserved credits were returned.');
+  } catch (error) {
+    toast(error.status || !jobId ? error.message : 'Connection interrupted. Unused credits are returned when the session ends.');
+    if (!lastOutput) renderPreview();
+  } finally {
+    clearInterval(clock);
+    busy = false; liveSession = null;
+    if (following === jobId) following = null;
+    renderForm(); loadCreations();
+  }
+}
+const clockTime = seconds => Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+
+async function applyLiveEdit() {
+  const session = liveSession, err = validateLiveEdit();
+  if (err) { toast(err); return; }
+  const button = document.querySelector('.primary[type=submit]');
+  button.disabled = true;
+  try {
+    const worked = await session.apply({ images: [], ...await editRequest() });
+    if (session === liveSession) toast(worked ? 'Edit applied.' : worked === null ? 'No answer yet. Check the picture before trying again.' : 'That edit couldn’t be applied. Try different instructions.');
+  } catch (error) { toast(error.message); }
+  finally { if (session === liveSession) button.disabled = false; }
+}
+function validateLiveEdit() {
+  const st = state();
+  if (!st.prompt.trim() && (!files().reference?.length || st.effect === 'Object')) return 'Describe the edit first.';
+  return '';
 }
 
 // Poll until the run ends. A dropped connection or slow reply does not stop the video, so retry a few times.
@@ -367,7 +508,7 @@ function config(video = true) {
   return '<div class="selects">' +
     dropdown('Duration', 'duration', durations) +
     dropdown('Resolution', 'resolution', resolutions) +
-    (video ? '' : dropdown('Aspect ratio', 'ratio', selected === 'edit' ? ['Original', '16:9', '9:16', '1:1'] : ['9:16', '16:9', '1:1'])) +
+    (video ? '' : dropdown('Aspect ratio', 'ratio', ['9:16', '16:9', '1:1'])) +
     '</div>' + (video ? segments('Aspect ratio', 'ratio', ['16:9', '9:16', '1:1', '4:3', '3:4']) : '');
 }
 // An audio-file picker (Music Video). Audio isn't an image, so it gets its own chip without a thumbnail.
@@ -377,6 +518,14 @@ function audioUpload(label, key, description, hint = '') {
     '</strong><small>Choose an audio file or drag and drop</small></span></span></label>' +
     (item ? '<div class="file-chip audio-chip"><span class="audio-mark">♪</span><span title="' + esc(item.name) + '">' + esc(item.name) + (item.seconds ? ' · ' + item.seconds + 's' : '') +
       '</span><button type="button" aria-label="Remove" data-remove-audio="' + key + '">×</button></div>' : ''), hint);
+}
+// A source-video picker (Video Edit).
+function videoUpload(label, key, description, hint = '') {
+  const item = (files()[key] || [])[0];
+  return field(label, key, '<label class="upload" data-video="' + key + '"><input id="' + key + '" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"><span class="upload-body"><span class="upload-icon">＋</span><span class="upload-text"><strong>' + esc(description) +
+    '</strong><small>Choose a video or drag and drop</small></span></span></label>' +
+    (item ? '<div class="file-chip audio-chip"><span class="audio-mark">▷</span><span title="' + esc(item.name) + '">' + esc(item.name) + ' · ' + clockTime(item.seconds) +
+      '</span><button type="button" aria-label="Remove" data-remove="' + key + '" data-index="0">×</button></div>' : ''), hint);
 }
 // Resolution + aspect (+ extra) selects for the solution tools, which don't use the video duration set.
 function solutionSelects(aspects, extra = '') {
@@ -389,7 +538,7 @@ function renderForm() {
   $('toolLabel').textContent = m.model;
   $('panelTitle').textContent = m.title;
   $('panelDescription').textContent = m.description;
-  $('generateText').textContent = toolWired(selected) ? m.verb : 'Coming soon';
+  $('generateText').textContent = !toolWired(selected) ? 'Coming soon' : liveSession ? 'Apply edit' : isLiveEdit() ? 'Start live edit' : m.verb;
   let h = '';
   if (selected === 'video') {
     h = segments('Generation mode', 'source', ['Image to video', 'Reference to video']) +
@@ -415,11 +564,14 @@ function renderForm() {
       config(false) + check('consent', 'I own or have permission to use this likeness and voice.');
   } else if (selected === 'edit') {
     h = segments('Video source', 'source', ['Upload video', 'Live camera']) +
-      '<p class="helper">Video Edit uses Vidu S3 real-time streaming (per-second billing) for live character, outfit and background replacement. It can’t run as a standard job, so it’s coming to Creative Studio soon.</p>' +
-      upload('Reference image', 'reference', 'image/png,image/jpeg', 'Reference image for the edit') +
-      segments('Editing type', 'effect', ['Background', 'Outfit', 'Style', 'Character', 'Object']) +
-      area('Editing instructions', 'prompt', 'Describe exactly what you want to replace or transform.') +
-      config(false);
+      (isLiveEdit() ? '' : videoUpload('Your video', 'video', 'Upload an MP4 or MOV', 'Up to 5 minutes and 200 MB')) +
+      segments('Editing type', 'effect', Object.keys(editInstructions)) +
+      upload('Reference images', 'reference', 'image/png,image/jpeg', 'Add up to 2 images (optional)', true) +
+      area('Editing instructions', 'prompt', 'Describe what you want to replace or transform. Call your images “Image 1” and “Image 2”.') +
+      '<div class="selects">' + (isLiveEdit()
+        ? dropdown('Resolution', 'resolution', liveResolutions) + dropdown('Time limit', 'limit', liveLimits.map(limitLabel))
+        : dropdown('Resolution', 'resolution', resolutionsFor('edit'))) + '</div>' +
+      check('consent', isLiveEdit() ? 'Everyone on camera agrees to be edited.' : 'I own this footage or have permission to edit it and the people in it.');
   } else if (selected === 'dramaads') {
     h = upload('Reference media', 'reference', 'image/png,image/jpeg', 'Upload product or scene images', true) +
       area('Ad brief', 'prompt', 'Describe the product, the story beats, the hook and the call to action.') +
@@ -452,9 +604,12 @@ function renderForm() {
   $('dynamicFields').innerHTML = h;
   // Disable the whole form while busy or when the tool isn't wired.
   const disabled = busy || !toolWired(selected);
-  document.querySelector('.primary[type=submit]').disabled = busy || !toolWired(selected);
+  const playing = liveSession?.isPlaying();
+  document.querySelector('.primary[type=submit]').disabled = playing ? false : disabled;
   $('reset').disabled = busy;
-  if (busy) $('dynamicFields').querySelectorAll('input,textarea,select,button').forEach(el => el.disabled = true);
+  // The edit itself can change during a live session.
+  if (playing) $('dynamicFields').querySelectorAll('[data-segment="source"],#resolution,#limit,[data-field="consent"]').forEach(el => el.disabled = true);
+  else if (busy) $('dynamicFields').querySelectorAll('input,textarea,select,button').forEach(el => el.disabled = true);
   bindFields();
   renderEstimate();
   if (!busy && !lastOutput) renderPreview(); else renderPreviewMeta();
@@ -465,7 +620,12 @@ function bindFields() {
     const update = () => { state()[el.dataset.field] = el.type === 'checkbox' ? el.checked : el.value; renderPreviewMeta(); renderEstimate(); };
     el.addEventListener('input', update); el.addEventListener('change', update);
   });
-  document.querySelectorAll('[data-segment]').forEach(btn => btn.onclick = () => { state()[btn.dataset.segment] = btn.dataset.value; renderForm(); });
+  document.querySelectorAll('[data-segment]').forEach(btn => btn.onclick = () => {
+    const st = state();
+    st[btn.dataset.segment] = btn.dataset.value;
+    if (isLiveEdit() && !liveResolutions.includes(st.resolution)) st.resolution = '1080p';
+    renderForm();
+  });
   document.querySelectorAll('.upload[data-upload]').forEach(box => {
     const key = box.dataset.upload; const inputEl = box.querySelector('input');
     inputEl.onchange = () => setFiles(key, inputEl.files, inputEl.multiple);
@@ -475,14 +635,15 @@ function bindFields() {
   });
   document.querySelectorAll('[data-remove]').forEach(btn => btn.onclick = () => {
     const list = files()[btn.dataset.remove]; const removed = list.splice(Number(btn.dataset.index), 1)[0];
-    if (removed) URL.revokeObjectURL(removed.url); renderForm();
+    if (removed?.url) URL.revokeObjectURL(removed.url); renderForm();
   });
-  document.querySelectorAll('.upload[data-audio]').forEach(box => {
-    const key = box.dataset.audio; const inputEl = box.querySelector('input');
-    inputEl.onchange = () => setAudio(key, inputEl.files);
+  document.querySelectorAll('.upload[data-audio],.upload[data-video]').forEach(box => {
+    const set = incoming => box.dataset.audio ? setAudio(box.dataset.audio, incoming) : setVideo(box.dataset.video, incoming);
+    const inputEl = box.querySelector('input');
+    inputEl.onchange = () => set(inputEl.files);
     box.addEventListener('dragover', e => { e.preventDefault(); box.classList.add('drag'); });
     box.addEventListener('dragleave', () => box.classList.remove('drag'));
-    box.addEventListener('drop', e => { e.preventDefault(); box.classList.remove('drag'); setAudio(key, e.dataTransfer.files); });
+    box.addEventListener('drop', e => { e.preventDefault(); box.classList.remove('drag'); set(e.dataTransfer.files); });
   });
   document.querySelectorAll('[data-remove-audio]').forEach(btn => btn.onclick = () => { delete files()[btn.dataset.removeAudio]; renderForm(); });
 }
@@ -502,6 +663,20 @@ async function setAudio(key, incoming) {
   } catch { toast('That audio file could not be read.'); }
 }
 
+async function setVideo(key, incoming) {
+  const file = incoming && incoming[0];
+  if (!file) return;
+  if (!['video/mp4', 'video/quicktime'].includes(videoType(file))) { toast('Choose an MP4 or MOV video.'); return; }
+  if (file.size > maxVideoBytes) { toast('Use a video of 200 MB or less.'); return; }
+  try {
+    const seconds = await videoSeconds(async (start, end) => new Uint8Array(await file.slice(start, end).arrayBuffer()), file.size);
+    const problem = videoProblem(seconds);
+    if (problem) { toast(problem); return; }
+    files()[key] = [{ name: file.name, file, seconds }];
+    renderForm();
+  } catch { toast('That video could not be read.'); }
+}
+
 function setFiles(key, incoming, multi) {
   const cap = multi ? (toolById(selected).maxImages || 7) : 1;
   const list = [];
@@ -513,8 +688,8 @@ function setFiles(key, incoming, multi) {
 }
 
 function renderPreviewMeta() {
-  $('previewAspect').textContent = (state().ratio && state().ratio !== 'Original') ? state().ratio : (selected === 'edit' ? 'Original' : '16:9');
-  $('previewMeta').textContent = [state().resolution, state().duration, state().ratio].filter(v => v && v !== 'Original').join(' · ') || 'Video output';
+  $('previewAspect').textContent = selected === 'edit' ? (isLiveEdit() ? 'Live' : 'Original') : state().ratio || '16:9';
+  $('previewMeta').textContent = [state().resolution, isLiveEdit() ? state().limit + ' limit' : state().duration, state().ratio].filter(Boolean).join(' · ') || 'Video output';
 }
 function renderPreview() {
   renderPreviewMeta();
@@ -529,9 +704,13 @@ function renderPreview() {
 }
 function renderResult(out) {
   renderPreviewMeta();
-  $('outputHint').textContent = out.expires ? 'Ready — this link expires in 24 hours, so download it.' : 'Your video is ready.';
+  $('outputHint').textContent = out.file ? 'Download your recording now. It isn’t saved in My creations.' : out.expires ? 'Ready — this link expires in 24 hours, so download it.' : 'Your video is ready.';
   $('previewStage').innerHTML = '<video controls playsinline ' + (out.cover ? 'poster="' + esc(out.cover) + '"' : '') + ' src="' + esc(out.video) + '"></video>';
-  const dl = $('downloadVideo'); dl.hidden = false; dl.onclick = () => window.open(out.video, '_blank', 'noopener');
+  const dl = $('downloadVideo'); dl.hidden = false; dl.onclick = () => {
+    if (!out.file) { window.open(out.video, '_blank', 'noopener'); return; }
+    const link = Object.assign(document.createElement('a'), { href: out.video, download: out.file });
+    link.click();
+  };
 }
 
 // ---- my creations -----------------------------------------------------------
@@ -547,17 +726,18 @@ async function loadCreations() {
   try {
     const job = await settledJob(pending);
     if (following === pending.id) following = null;
-    toast(job.status === 'complete' ? 'Video ready in My creations.' : job.output?.error || 'The video could not be generated.');
+    toast(job.status === 'complete' ? (job.output?.live ? 'Your live session ended. ' + Number(job.charged).toLocaleString() + ' credits used.' : 'Video ready in My creations.') : job.output?.error || 'The video could not be generated.');
     loadCreations();
   } catch { if (following === pending.id) following = null; }
 }
 function creationCard(d) {
   const ready = d.status === 'complete' && d.video;
-  const state = ready ? '' : d.status === 'pending' ? 'Generating…' : d.error || 'This video could not be generated.';
+  const state = ready ? '' : d.live && d.status !== 'failed' ? (d.status === 'pending' ? 'Live session in progress' : 'Live session. Recordings aren’t saved here.')
+    : d.status === 'pending' ? 'Generating…' : d.error || 'This video could not be generated.';
   const details = [new Date(d.date).toLocaleDateString(), d.resolution, d.duration && d.duration + ' seconds'].filter(Boolean).join(' · ');
   const tag = ready ? 'button' : 'div';
   return '<' + tag + ' class="draft"' + (ready ? ' data-open="' + esc(d.id) + '"' : '') + '><h3>' + esc(toolById(d.mode)?.model || 'Morphly') +
-    '</h3><p>' + esc(d.prompt || 'Saved video') + '</p>' + (state ? '<p class="draft-state">' + esc(state) + '</p>' : '') +
+    '</h3><p>' + esc((d.prompt || 'Saved video').replace(/<(Image)(\d)>/g, '$1 $2')) + '</p>' + (state ? '<p class="draft-state">' + esc(state) + '</p>' : '') +
     '<small>' + esc(details) + '</small></' + tag + '>';
 }
 function renderDrafts() {
@@ -582,7 +762,7 @@ function showStudio() { currentPage = 'studio'; $('studio').hidden = false; $('c
 function showCreations() { currentPage = 'creations'; $('studio').hidden = true; $('creations').hidden = false; renderDrafts(); renderNav(); closeMenu(); loadCreations(); }
 function reset() {
   if (busy) return;
-  Object.values(files()).flat().forEach(item => URL.revokeObjectURL(item.url));
+  Object.values(files()).flat().forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
   fileState[selected] = {}; formState[selected] = { ...mode().defaults }; lastOutput = null;
   renderForm(); toast('Form reset.');
 }
@@ -596,19 +776,25 @@ function openReview() {
   const st = state(), cost = estimate();
   const detail = [
     ['Creative tool', mode().model],
-    ['Source', selected === 'video' ? st.source : selected === 'avatar' ? st.speech : 'Reference media'],
-    ['Resolution', st.resolution], ['Duration', st.duration],
-    ['Aspect ratio', st.ratio], ['Sound', (selected === 'avatar' || st.audio) ? 'On' : 'Off'],
+    ['Source', selected === 'video' || selected === 'edit' ? st.source : selected === 'avatar' ? st.speech : 'Reference media'],
+    ['Editing type', st.effect],
+    ['Resolution', st.resolution], ['Duration', selected === 'edit' && !isLiveEdit() ? clockTime(files().video[0].seconds) : st.duration],
+    ['Time limit', isLiveEdit() && st.limit],
+    ['Aspect ratio', st.ratio], ['Sound', selected !== 'edit' && ((selected === 'avatar' || st.audio) ? 'On' : 'Off')],
     ['Credit hold', 'Up to ' + cost.toLocaleString() + ' credits'],
   ];
   $('review').innerHTML = detail.filter(x => x[1]).map(x => '<div><span>' + esc(x[0]) + '</span><strong>' + esc(x[1]) + '</strong></div>').join('');
-  $('confirmText').textContent = mode().verb;
+  $('modalNote').textContent = isLiveEdit()
+    ? 'Your camera is sent to Vidu to be edited. Morphly holds the credits below and charges only for the time the edited picture plays.'
+    : 'Confirm the details below. Generating holds credits from your wallet and charges only what the video costs.';
+  $('confirmText').textContent = isLiveEdit() ? 'Start live edit' : mode().verb;
   $('modalBackdrop').hidden = false; $('closeModal').focus();
 }
 function closeReview() { $('modalBackdrop').hidden = true; }
 
 // ---- wiring -----------------------------------------------------------------
-$('creationForm').onsubmit = e => { e.preventDefault(); openReview(); };
+$('creationForm').onsubmit = e => { e.preventDefault(); if (liveSession) applyLiveEdit(); else openReview(); };
+window.addEventListener('pagehide', () => liveSession?.end('left'));
 $('confirmGenerate').onclick = generate;
 $('reset').onclick = reset;
 $('newProject').onclick = () => { if (busy) return; selectMode('video'); reset(); };

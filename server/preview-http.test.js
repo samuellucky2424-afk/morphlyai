@@ -47,7 +47,6 @@ test('validateRun rejects malformed Creative Studio video requests', () => {
   const ref = validateRun({ ...base, source: 'reference', images: [image, image], aspect: '16:9' });
   assert.equal(ref.source, 'reference');
   assert.equal(ref.aspect, '16:9');
-  assert.throws(() => validateRun({ ...base, mode: 'edit', images: [image] }), /isn’t available yet/);
   const ad = validateRun({ requestId: randomUUID(), threadId: randomUUID(), mode: 'ads',
     prompt: 'a bright product spot', images: [image], resolution: '720p', duration: 8 });
   assert.equal(ad.mode, 'ads');
@@ -251,4 +250,22 @@ test('expected refusals are not logged as failures', async t => {
   const logged = t.mock.method(console, 'error', () => {});
   assert.equal((await handle(new Request(origin + '/api/missing'))).status, 404);
   assert.equal(logged.mock.callCount(), 0);
+});
+
+test('validateRun accepts video edits from an upload or a live camera', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgoAAAA';
+  const base = { requestId: randomUUID(), threadId: randomUUID(), mode: 'edit', prompt: 'Make it snow', resolution: '1080p' };
+  const upload = randomUUID() + '.mp4';
+  assert.equal(validateRun({ ...base, upload }).upload, upload);
+  assert.deepEqual(validateRun({ ...base, upload, images: [image, image] }).images, [image, image]);
+  assert.throws(() => validateRun(base), /Add a video/);
+  for (const name of ['../' + upload, upload + '/x', randomUUID() + '.webm', 'x'.repeat(36) + '.mp4']) {
+    assert.throws(() => validateRun({ ...base, upload: name }), /Add a video/);
+  }
+  assert.throws(() => validateRun({ ...base, upload, images: [image, image, image] }), /1 to 2/);
+  const live = validateRun({ ...base, source: 'live', duration: 120 });
+  assert.deepEqual([live.source, live.duration, live.upload], ['live', 120, undefined]);
+  assert.throws(() => validateRun({ ...base, source: 'live', duration: 3600 }), /time limit/);
+  assert.throws(() => validateRun({ ...base, source: 'live', duration: 120, resolution: '2K' }), /720p and 1080p/);
+  assert.throws(() => validateRun({ ...base, source: 'live', duration: 120, prompt: '雪'.repeat(3000) }), /Shorten/);
 });

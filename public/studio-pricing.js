@@ -24,8 +24,8 @@ export const viduCreditUsd = 0.005;
 export const studioMarkup = 2;
 export const ngnPerUsd = 1388;
 export const defaultCreditPrice = 1400;
-export function morphlyPerViduCredit(creditPrice = defaultCreditPrice) {
-  return viduCreditUsd * studioMarkup * ngnPerUsd * 100 / creditPrice;
+export function morphlyPerViduCredit(creditPrice = defaultCreditPrice, markup = studioMarkup) {
+  return viduCreditUsd * markup * ngnPerUsd * 100 / creditPrice;
 }
 
 export function studioDuration(value) {
@@ -49,10 +49,18 @@ export function videoCredits(model, resolution, duration, creditPrice) {
 }
 
 // Morphly credits from the credits Vidu actually reports for a finished task.
-export function videoCreditsFromVidu(credits, creditPrice) {
+export function videoCreditsFromVidu(credits, creditPrice, markup) {
   const n = Number(credits);
   if (!Number.isFinite(n) || n < 0) return null;
-  return Math.max(1, Math.ceil(n * morphlyPerViduCredit(creditPrice)));
+  return Math.max(1, Math.ceil(n * morphlyPerViduCredit(creditPrice, markup)));
+}
+
+// Live camera editing costs 1 Vidu credit per second at any resolution, and Morphly charges 3x.
+export const liveMarkup = 3;
+export const liveResolutions = Object.freeze(['720p', '1080p']);
+export const liveLimits = Object.freeze([60, 120, 300, 600]);
+export function liveCredits(seconds, creditPrice) {
+  return videoCreditsFromVidu(seconds, creditPrice, liveMarkup);
 }
 
 // ---- Creative Studio "Solution" tools (separate Vidu endpoints) -------------------------------
@@ -68,6 +76,7 @@ export const studioRates = {
   dramaads: { '720p': 30, '1080p': 40 },                 // Short Drama Ads template (estimate)
   shortplay: { '720p': 30, '1080p': 40 },                // Narrated Drama (estimate)
   trending: { '540p': 12, '720p': 16, '1080p': 24 },     // One-click Trending Replicate
+  edit: { '720p': 1, '1080p': 1, '2K': 1 },              // S3 Editing, uploaded video
 };
 const mvLipSyncRate = 4; // Extra credits per second.
 
@@ -77,6 +86,7 @@ export const studioDurationLimits = {
   dramaads: { min: 4, max: 30, default: 15 },            // user-chosen
   shortplay: { min: 10, max: 900, default: 60 },         // follows the script
   trending: { min: 5, max: 180, default: 15 },           // follows the source video
+  edit: { min: 1, max: 300, default: 60 },               // follows the source video
 };
 
 // Clamp a solution tool's output length (seconds) to its accepted range.

@@ -2,6 +2,8 @@
 // REST service: a create call returns a task_id, and the gateway polls the task until it reaches
 // a terminal state. This module is the thin HTTP client; the gateway owns reserve/dispatch/
 // reconcile/settle, exactly as it does for the Runpod worker.
+import { randomUUID } from 'node:crypto';
+
 const taskId = /^[A-Za-z0-9_-]{6,120}$/;
 const rejectedSubmissionStatuses = new Set([400, 401, 402, 403, 404, 405, 413, 415, 422, 429]);
 const resolutions = new Set(['540p', '720p', '1080p', '2K', '4K']);
@@ -10,6 +12,7 @@ const endpoints = new Set(['img2video', 'reference2video']);
 const terminalStates = new Set(['success', 'failed']);
 const mvQualities = new Set(['high', 'standard']);
 const dramaAdsTemplates = new Set(['short_drama_ads', 'short_drama_ads_fast', 'short_drama_ads_turbo', 'short_drama_ads_turbo_fast']);
+const liveId = /^[A-Za-z0-9_-]{1,120}$/;
 const narratedAssetTypes = new Set(['character', 'scene', 'tool']);
 
 // Resolution pinned to a solution tool's supported set (most solutions don't offer 2K/4K).
@@ -65,14 +68,14 @@ export function viduCredits(result) {
   return Number.isFinite(credits) && credits >= 0 ? credits : null;
 }
 
-export function createVidu({ key, transport = fetch, base = 'https://api.vidu.com/ent/v2' }) {
+export function createVidu({ key, transport = fetch, base = 'https://api.vidu.com/ent/v2', Socket = WebSocket }) {
   if (!key || typeof key !== 'string' || key.length > 400) throw new Error('Invalid Vidu configuration.');
   // Host origin (…/ent/v2 → …), used for the few endpoints that live under /ent/v1.
   const origin = base.replace(/\/ent\/v\d+\/?$/, '');
-  async function call(url, body, timeout = 15000) {
+  async function call(url, body, timeout = 15000, headers = {}) {
     const response = await transport(url, {
       method: body ? 'POST' : 'GET',
-      headers: { Authorization: 'Token ' + key, 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Token ' + key, 'Content-Type': 'application/json', ...headers },
       body: body && JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(timeout),
     });
     if (!response.ok) {
@@ -194,6 +197,61 @@ export function createVidu({ key, transport = fetch, base = 'https://api.vidu.co
         resolution: solutionResolution(resolution),
         remove_audio: removeAudio === true,
       }, { timeout: 45000 });
+    },
+    // S3 Editing, offline: POST /ent/s_editing/offline — edit an uploaded video. The output keeps the
+    // source's length and shape. requestId makes a retried request return the same task.
+    async submitEdit({ video, images: imageList, prompt, resolution, requestId }) {
+      if (typeof video !== 'string' || !video) throw new Error('A source video is required.');
+      const list = images(imageList);
+      if (list.length > 2) throw new Error('Video editing accepts at most two images.');
+      const result = await call(origin + '/ent/s_editing/offline', {
+        model: 'vidu-s3', video, resolution: solutionResolution(resolution, ['720p', '1080p', '2K']), watermark: false,
+        actions: [{ time_s: 0, prompt: prompt.trim().slice(0, 8192), ...(list.length ? { images: list } : {}) }],
+      }, 30000, requestId ? { 'X-Request-ID': requestId } : {});
+      if (!taskId.test(result?.task_id || '')) throw new Error('Vidu did not return a task ID.');
+      return result.task_id;
+    },
+    // S3 Editing, real time: create a session the browser joins with a one-session secret. Nothing is
+    // billed until the edited picture starts.
+    async createLive({ prompt, images: imageList, resolution }) {
+      const result = await call(origin + '/live/v1/streams', {
+        model: 'vidu-s3', prompt: prompt.trim(), images: images(imageList),
+        resolution: solutionResolution(resolution, ['720p', '1080p']),
+      }, 30000);
+      const id = String(result?.live?.id ?? '');
+      if (!liveId.test(id) || result.live.model !== 'vidu-s3' || !result.client_secret || !result.rtc?.token || !result.render_uid) {
+        throw new Error('Vidu did not return a live session.');
+      }
+      return { id, secret: result.client_secret, renderUid: result.render_uid,
+        rtc: { token: result.rtc.token, userId: result.rtc.user_id }, maxSeconds: Number(result.live.live_duration) || null };
+    },
+    // A live session's state and bill.
+    async live(id) {
+      if (!liveId.test(id || '')) throw new Error('Invalid Vidu session ID.');
+      const result = await call(origin + '/live/v1/lives/' + id);
+      return result?.live ?? result;
+    },
+    // End a live session from the server by taking over its control connection. Never rejects: check
+    // live() for the outcome.
+    endLive(id) {
+      return new Promise(resolve => {
+        const connection = randomUUID();
+        const send = (type, seq, payload) => socket.send(JSON.stringify({ type, live_id: id, conn_id: connection, seq_id: seq, payload }));
+        const finish = () => { clearTimeout(timer); try { socket.close(); } catch {} resolve(); };
+        const timer = setTimeout(finish, 8000);
+        const socket = new Socket(origin.replace(/^http/, 'ws') + '/live/s_editing/realtime/' + id + '/stream?conn_id=' + connection,
+          { headers: { Authorization: 'Token ' + key } });
+        socket.addEventListener('open', () => send(1, 1, { conn_init: { version: 1 } }));
+        socket.addEventListener('message', event => {
+          let message;
+          try { message = JSON.parse(event.data); } catch { return; }
+          if (message.type !== 2) return;
+          send(5, 2, { hangup: { hangup_reason: 'user_hangup' } });
+          setTimeout(finish, 500);
+        });
+        socket.addEventListener('close', finish);
+        socket.addEventListener('error', finish);
+      });
     },
     // Poll a task's creations (status + consumed credits + result URLs when finished).
     status(id) {

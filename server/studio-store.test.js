@@ -59,3 +59,26 @@ test('fetchAndSave throws when the source cannot be fetched', async () => {
   await assert.rejects(() => store.fetchAndSave('https://vidu.example/gone', 'a/b.mp4', 'video/mp4'),
     /Could not fetch the generated media \(404\)/);
 });
+
+test('uploadLink creates the private bucket once, clears old uploads and limits waiting ones', async () => {
+  const calls = [];
+  let made = false;
+  let files = [{ name: 'old.mp4', created_at: '2020-01-01T00:00:00Z' }];
+  const store = createStudioStore({
+    url: 'https://proj.supabase.co', key: 'k',
+    transport: async (url, { method, body }) => {
+      const path = new URL(url).pathname.replace('/storage/v1', '');
+      calls.push(method + ' ' + path);
+      if (path.startsWith('/object/list/')) return Response.json(files);
+      if (path === '/bucket') { made = true; assert.equal(JSON.parse(body).public, false); return Response.json({}); }
+      if (path.startsWith('/object/upload/sign/')) return made ? Response.json({ url: path + '?token=t' }) : Response.json({}, { status: 404 });
+      return Response.json([]);
+    },
+  });
+  assert.equal(await store.uploadLink('owner', 'a.mp4'), 'https://proj.supabase.co/storage/v1/object/upload/sign/studio-uploads/owner/a.mp4?token=t');
+  assert.ok(calls.includes('DELETE /object/studio-uploads'));
+  assert.equal(calls.filter(call => call === 'POST /bucket').length, 1);
+  files = Array.from({ length: 5 }, (_, i) => ({ name: i + '.mp4', created_at: new Date().toISOString() }));
+  assert.equal(await store.uploadLink('owner', 'b.mp4'), null);
+  assert.equal(calls.filter(call => call === 'POST /bucket').length, 1);
+});

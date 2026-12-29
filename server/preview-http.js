@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
-import { videoDurations, videoAspects, scriptProblem, trackProblem } from '../public/studio-pricing.js';
+import { videoDurations, videoAspects, scriptProblem, trackProblem, liveLimits, liveResolutions } from '../public/studio-pricing.js';
 import { audioSeconds } from '../public/studio-audio.js';
 import { studioTool } from '../public/studio-tools.js';
 import { codeToolPath } from './code-tools.js';
@@ -170,6 +170,19 @@ function validateStudio(studio, body, prompt) {
       ...(body.style !== undefined && { style: body.style }), ...(body.language !== undefined && { language: body.language }),
       ...(body.ttsSpeed !== undefined && { ttsSpeed: body.ttsSpeed }),
       lipsync: body.lipsync !== false, addSubtitle: body.addSubtitle === true };
+  }
+  if (api === 'edit') {
+    if (body.images !== undefined && !validImages(body.images, studio.maxImages)) throw new PreviewError(400, studioImagesMessage(studio));
+    const fields = { ...(body.images && { images: body.images }), resolution: resolution() };
+    if (body.source === 'live') {
+      if (!liveResolutions.includes(body.resolution)) throw new PreviewError(400, 'Live editing supports 720p and 1080p.');
+      if (!liveLimits.includes(body.duration)) throw new PreviewError(400, 'Choose a supported time limit.');
+      if (Buffer.byteLength(prompt) > 8192) throw new PreviewError(400, 'Shorten the editing instructions.');
+      return { ...fields, source: 'live', duration: body.duration };
+    }
+    const name = typeof body.upload === 'string' ? /^(.{36})\.(?:mp4|mov)$/.exec(body.upload)?.[1] : '';
+    if (!uuid.test(name || '')) throw new PreviewError(400, 'Add a video to edit.');
+    return { ...fields, source: 'upload', upload: body.upload };
   }
   throw new PreviewError(400, studio.name + ' isn’t available yet.');
 }

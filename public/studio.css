@@ -36,3 +36,14 @@ body::before { display: none !important; }
 .file-chip.audio-chip { align-items: center; }
 .audio-chip .audio-mark { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: var(--soft); color: var(--accent); font-size: 16px; flex: 0 0 auto; }
 @media(max-width:480px){.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.tool-card{padding:9px 6px}.tool-card strong{font-size:12.5px;line-height:1.15;white-space:normal;overflow-wrap:anywhere}}
+/* Live camera edit (Video Edit): the edited picture, a small view of the camera, and the session bar. */
+.live-stage { position: relative; width: 100%; height: 100%; min-height: 320px; background: #14130f; color: #f6f1e7; }
+.live-stage #liveOutput { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: transparent; }
+.live-stage .live-self { position: absolute; top: 12px; right: 12px; width: 26%; max-width: 150px; height: auto; border-radius: 10px; background: #2b2923; }
+.live-wait { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px 24px 64px; text-align: center; }
+.live-wait[hidden] { display: none; }
+.live-wait p { max-width: 300px; margin: 8px auto 0; color: #c3baab; font-size: 13px; line-height: 1.5; }
+.live-bar { position: absolute; right: 12px; bottom: 12px; left: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.live-bar span { padding: 7px 12px; border-radius: 999px; background: #14130fcc; font-size: 13px; font-variant-numeric: tabular-nums; }
+.live-bar button { min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: #b3392c; color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; }
+.live-bar button:hover { background: #982d22; }

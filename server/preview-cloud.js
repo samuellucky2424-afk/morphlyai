@@ -436,9 +436,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   // What Creative Studio offers, or false when it is not configured. The browser also imports the
   // tool catalog statically (public/studio-tools.js); this echoes the server's view so the page
   // reflects what the backend will actually accept.
-  function studioOptions() {
+  async function studioOptions() {
     if (!vidu) return false;
     return {
+      creditPrice: await payments.creditPrice(),
       model: studioVideoModel, durations: videoDurations, aspects: videoAspects,
       tools: studioToolOrder.map(id => ({ id, wired: studioTools[id].wired, resolutions: studioTools[id].resolutions })),
     };
@@ -448,19 +449,21 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   // viduq4-preview rates; the solution tools (Short Drama Ads, MV, Short Play) have their own
   // per-second rates and get their length from, respectively, the chosen duration, the uploaded
   // audio, and the script. Reservations are conservative; settle always charges Vidu's actual cost.
-  function studioReserveFor(run) {
-    if (isStudioVideoTool(run.mode)) return videoCredits(studioVideoModel, run.resolution, run.duration);
-    if (run.mode === 'dramaads') return studioReserveCredits('dramaads', run.resolution, run.duration);
-    if (run.mode === 'mv') return studioReserveCredits('mv', run.resolution, run.audioSeconds);
-    if (run.mode === 'shortplay') return studioReserveCredits('shortplay', run.resolution, scriptSeconds(run.scriptContent));
-    if (run.mode === 'trending') return studioReserveCredits('trending', run.resolution, run.videoSeconds);
+  function studioReserveFor(run, creditPrice) {
+    if (isStudioVideoTool(run.mode)) return videoCredits(studioVideoModel, run.resolution, run.duration, creditPrice);
+    if (run.mode === 'dramaads') return studioReserveCredits('dramaads', run.resolution, run.duration, { creditPrice });
+    if (run.mode === 'mv') return studioReserveCredits('mv', run.resolution, run.audioSeconds,
+      { creditPrice, high: run.mvQuality === 'high', lipSync: run.lipSync });
+    if (run.mode === 'shortplay') return studioReserveCredits('shortplay', run.resolution,
+      scriptSeconds(run.scriptContent, run.ttsSpeed), { creditPrice });
+    if (run.mode === 'trending') return studioReserveCredits('trending', run.resolution, run.videoSeconds, { creditPrice });
     return null;
   }
 
   async function modelSnapshot(owner) {
     const available = hasModelAccess(owner);
     if (hosted) return {
-      available, hosted: true, research: available, images: false, video: studioOptions(), state: available ? 'ready' : 'unavailable',
+      available, hosted: true, research: available, images: false, video: await studioOptions(), state: available ? 'ready' : 'unavailable',
       ...(available ? { defaultQuality, qualities: qualityTiers.map(tier => ({
         id: tier.id, label: tier.label,
         reserves: Object.fromEntries(['chat', 'reason', 'research', 'build'].map(mode => [mode, reserveFor(tier, mode)])),
@@ -469,7 +472,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const base = {
       available, cost: activationCost, idleMinutes,
       research: available && (advancedResearch || inference.canSearch), researchProfiles: profiles, images: false,
-      code: hasCodeAccess(owner), vision: available, video: studioOptions(),
+      code: hasCodeAccess(owner), vision: available, video: await studioOptions(),
     };
     if (!available) return { ...base, state: 'unavailable' };
     return database(async sql => {
@@ -493,10 +496,12 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const activation = run.purpose === 'activation';
     const studio = Boolean(studioTool(run.mode));
     if (studio && !vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
-    const credits = studio ? studioReserveFor(run)
+    const creditPrice = studio ? await payments.creditPrice() : undefined;
+    const credits = studio ? studioReserveFor(run, creditPrice)
       : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
       : activation ? activationCost : modes[run.mode].reserve;
     if (studio && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
+    if (studio && credits > run.maxCredits) throw new PreviewError(409, 'The price has changed. Reload the page to see the new one.');
     const provider = studio ? 'vidu' : hosted ? 'experiential' : paid ? 'runpod' : 'demo';
     const endpoint = studio ? vidu.endpoint : hosted ? run.model : paid ? inference.endpoint : null;
     return database(async sql => {
@@ -566,7 +571,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         insert into morphly_workspace.run_history(owner_id, thread_id, run_id, environment, prompt, attachment_name)
         values(${owner}, ${run.threadId}, ${id}, ${environment}, ${run.prompt}, ${attachmentLabel(run)})
       `;
-      return { id, created: true };
+      return { id, created: true, creditPrice };
     });
   }
 
@@ -796,7 +801,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   async function dispatchVideo(owner, id, run) {
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
-        dispatch_input = ${sql.json({ mode: run.mode, resolution: run.resolution, duration: run.duration ?? null, sentAt: Date.now() })}
+        dispatch_input = ${sql.json({ mode: run.mode, resolution: run.resolution, duration: run.duration ?? null,
+          creditPrice: run.creditPrice, sentAt: Date.now() })}
       where id = ${id} and status = 'reserved' returning id
     `);
     if (!claimed) return;
@@ -840,8 +846,13 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       return;
     }
     const reserved = Number(row.reserved);
-    const credits = videoCreditsFromVidu(viduCredits(result));
+    // Charge at the credit price the run was reserved at, even if the price has changed since.
+    const credits = videoCreditsFromVidu(viduCredits(result), row.dispatch_input?.creditPrice);
     const charge = Math.min(credits ?? reserved, reserved);
+    if (credits > reserved) {
+      console.warn('Morphly studio hold too low: ' + row.mode + ' ' + row.dispatch_input?.resolution +
+        ' cost ' + credits + ' credits but held ' + reserved);
+    }
     // Vidu's URLs expire in 24 hours, so copy the video (and its cover) into Supabase Storage.
     // If the copy fails, fall back to the Vidu URL so the user still receives what they paid for.
     let output;
@@ -948,7 +959,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (run.images && (!live || hosted)) throw new PreviewError(400, 'Image reading is unavailable.');
     if (run.edit && (!live || hosted)) throw new PreviewError(400, 'Editing one part is unavailable.');
     const claim = await reserve(owner, run, paid);
-    if (claim.created && paid) await dispatch(owner, claim.id, run);
+    if (claim.created && paid) await dispatch(owner, claim.id, { ...run, creditPrice: claim.creditPrice });
     if (claim.created && !paid) {
       try {
         const output = await demoProvider.run(run, signal);
@@ -1398,7 +1409,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           ...(live ? {
             model: await modelSnapshot(account.id),
             pack: hasModelAccess(account.id) ? payments.pack : null,
-            topUp: hasModelAccess(account.id) ? payments.topUp : null,
+            topUp: hasModelAccess(account.id) ? await payments.topUp() : null,
           } : {}),
         }, 200, refreshed ? { 'Set-Cookie': refreshed } : {});
       }

@@ -55,7 +55,13 @@ test('validateRun rejects malformed Creative Studio video requests', () => {
 
 test('validateRun accepts the Vidu solution tools and normalizes their fields', () => {
   const image = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40);
-  const audio = 'data:audio/mpeg;base64,' + 'A'.repeat(60);
+  const track = seconds => {
+    const wav = Buffer.alloc(44 + 100 * seconds);
+    wav.write('RIFF'); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt32LE(100, 28);
+    wav.write('data', 36); wav.writeUInt32LE(100 * seconds, 40);
+    return 'data:audio/wav;base64,' + wav.toString('base64');
+  };
+  const audio = track(42);
   const id = () => ({ requestId: randomUUID(), threadId: randomUUID() });
 
   // Short Drama Ads: images + brief + a duration from its own set + optional background music.
@@ -66,8 +72,8 @@ test('validateRun accepts the Vidu solution tools and normalizes their fields', 
   assert.deepEqual(dramaads.images, [image]);
   assert.throws(() => validateRun({ ...id(), mode: 'dramaads', prompt: 'x', images: [image], resolution: '1080p', duration: 17 }), /duration/);
 
-  // Music Video: prompt optional, audio track required, length carried through.
-  const mv = validateRun({ ...id(), mode: 'mv', images: [image], track: audio, resolution: '1080p', audioSeconds: 42, mvQuality: 'high', lipSync: true });
+  // Music Video: prompt optional, audio track required, length measured on the server.
+  const mv = validateRun({ ...id(), mode: 'mv', images: [image], track: audio, resolution: '1080p', audioSeconds: 10, mvQuality: 'high', lipSync: true });
   assert.equal(mv.mode, 'mv');
   assert.equal(mv.track, audio);
   assert.equal(mv.audioSeconds, 42);
@@ -75,6 +81,12 @@ test('validateRun accepts the Vidu solution tools and normalizes their fields', 
   assert.equal(mv.lipSync, true);
   assert.equal(mv.prompt, 'Music Video'); // falls back to the tool name when no prompt is given
   assert.throws(() => validateRun({ ...id(), mode: 'mv', images: [image], track: 'not-audio', resolution: '1080p' }), /audio track/);
+  for (const [seconds, options, message] of [[400, {}, /5 minutes/], [200, { lipSync: true }, /3 minutes/], [42, { lipSync: true, resolution: '540p' }, /720p/]]) {
+    assert.throws(() => validateRun({ ...id(), mode: 'mv', images: [image], track: track(seconds), resolution: '1080p', ...options }), message);
+  }
+  assert.throws(() => validateRun({ ...id(), mode: 'mv', images: [image], track: 'data:audio/mpeg;base64,' + 'A'.repeat(200), resolution: '1080p' }), /couldn’t be read/);
+  assert.throws(() => validateRun({ ...id(), mode: 'dramaads', prompt: 'x', images: [image], resolution: '540p', duration: 15 }), /resolution/);
+  assert.throws(() => validateRun({ ...id(), mode: 'shortplay', scriptName: 'T', scriptContent: 'a'.repeat(3001), resolution: '1080p' }), /3,000/);
 
   // Short Play (narrated drama): title + script, optional character assets.
   const play = validateRun({ ...id(), mode: 'shortplay', scriptName: 'The Last Letter', scriptContent: 'Scene one. Scene two.',

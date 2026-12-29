@@ -2,7 +2,7 @@
 // design preview; this script wires it to the real Morphly backend: it reads the session and
 // wallet, shows a real credit estimate, and runs each generation through the same reserve →
 // dispatch → poll /api/jobs flow the workspace uses. Finished videos are stored in Supabase
-// Storage by the gateway and shown here; "My creations" remembers them per account in the browser.
+// Storage by the gateway and shown here; "My creations" lists every run the gateway has recorded.
 import { studioTools, studioToolOrder, isStudioVideoTool } from './studio-tools.js';
 import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds } from './studio-pricing.js';
 
@@ -16,6 +16,8 @@ const icons = {
   ads: '<path d="M5 8h4l8-4v16l-8-4H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zM8 16l2 5M20 9l2-1m-2 7 2 1"/>',
   drama: '<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M3 12h18M4 8l3-5 15 4M9 4l3 4m4-2 3 3"/>',
   avatar: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2c0-4 4-6 8-6s8 2 8 6v2M9 18h6"/>',
+  mv: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  trending: '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
   edit: '<path d="m4 20 12-12 4 4L8 24M14 6l4-4m-2 2 4 4M4 4v5m-2-2h5M7 13v4m-2-2h4M20 17v4m-2-2h4"/>',
   message: '<path d="M4 4h16v13H9l-5 4z"/>', sparkles: '<path d="m12 3 2.3 6.7L21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3zM20 2v4m-2-2h4"/>',
   folder: '<path d="M3 6h7l2 3h9v11H3z"/>', code: '<path d="m8 5-6 7 6 7m8-14 6 7-6 7M14 3l-4 18"/>',
@@ -42,7 +44,7 @@ const modes = studioToolOrder.map(id => ({ ...studioTools[id], ...toolMeta[id] }
 const toolById = id => modes.find(m => m.id === id);
 
 let account = null, wallet = null, serverTools = null, live = false, loaded = false;
-let selected = 'video', formState = {}, fileState = {}, creations = [], currentPage = 'studio', busy = false, lastOutput = null, toastTimer;
+let selected = 'video', formState = {}, fileState = {}, creations = [], creationsFailed = false, following = null, currentPage = 'studio', busy = false, lastOutput = null, toastTimer;
 
 function mode() { return toolById(selected); }
 function state() { return formState[selected] ?? (formState[selected] = { ...mode().defaults }); }
@@ -55,10 +57,11 @@ function resolutionsFor(id) { return serverTools?.find(x => x.id === id)?.resolu
 
 // ---- session + wallet -------------------------------------------------------
 async function api(path, body) {
-  const options = { signal: AbortSignal.timeout(path === 'jobs' ? 25000 : 12000), headers: {} };
-  // The session is identified by the auth cookie. Only job calls carry the workspace header, and
+  // The poll that finds a finished video also copies it into storage, so job calls can be slow.
+  const options = { signal: AbortSignal.timeout(/^jobs/.test(path) ? 58000 : 12000), headers: {} };
+  // The session is identified by the auth cookie. Only job and creation calls carry the workspace header, and
   // only once we know the account id — the server rejects a header that doesn't match the session.
-  if (/^jobs/.test(path) && account?.id) options.headers['X-Morphly-Workspace'] = account.id;
+  if (/^(jobs|studio\/)/.test(path) && account?.id) options.headers['X-Morphly-Workspace'] = account.id;
   if (body) { options.method = 'POST'; options.headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
   const response = await fetch('/api/' + path, options);
   const result = await response.json().catch(() => ({}));
@@ -279,23 +282,20 @@ async function generate() {
   if (err) { toast(err); return; }
   closeReview();
   busy = true; lastOutput = null;
+  let jobId = null;
   renderForm();
   $('outputHint').textContent = 'Generating… this can take a minute or two.';
   $('previewStage').innerHTML = '<div class="empty-preview"><div class="film-icon generating"><b>◴</b></div><strong>Generating…</strong><p>Hold tight — your video is being created.</p></div>';
   try {
     const st = state();
     const request = await buildRequest();
-    let response = await api('jobs', request);
-    let jobId = response.job.id;
-    while (response.job.status === 'pending') {
-      await new Promise(r => setTimeout(r, 2500));
-      response = await api('jobs/' + jobId);
-    }
-    const job = response.job;
+    const response = await api('jobs', request);
+    jobId = following = response.job.id;
+    loadCreations();
+    const job = await settledJob(response.job);
     if (job.status === 'complete' && job.output?.video) {
       lastOutput = { ...job.output, mode: selected, model: mode().model, prompt: displayPrompt(st),
         resolution: st.resolution, duration: st.duration, ratio: st.ratio, date: new Date().toISOString(), id: jobId };
-      rememberCreation(lastOutput);
       renderResult(lastOutput);
       toast('Video ready.');
     } else {
@@ -306,12 +306,31 @@ async function generate() {
       renderPreview();
     }
   } catch (error) {
-    toast(error.status && error.status < 500 ? error.message : 'Connection interrupted. Check “My creations” shortly.');
+    toast(error.status && error.status < 500 ? error.message
+      : error.status && !jobId ? 'Morphly couldn’t start this video. Try again shortly.'
+      : 'Connection interrupted. Check “My creations” shortly.');
     renderPreview();
   } finally {
     busy = false;
+    if (following === jobId) following = null;
     renderForm();
+    loadCreations();
   }
+}
+
+// Poll until the run ends. A dropped connection or slow reply does not stop the video, so retry a few times.
+async function settledJob(job) {
+  let misses = 0;
+  while (job.status === 'pending' || job.status === 'review') {
+    await new Promise(r => setTimeout(r, 2500));
+    try {
+      job = (await api('jobs/' + job.id)).job;
+      misses = 0;
+    } catch (error) {
+      if ((error.status && error.status < 500) || ++misses > 5) throw error;
+    }
+  }
+  return job;
 }
 
 // ---- rendering --------------------------------------------------------------
@@ -512,24 +531,41 @@ function renderResult(out) {
   const dl = $('downloadVideo'); dl.hidden = false; dl.onclick = () => window.open(out.video, '_blank', 'noopener');
 }
 
-// ---- my creations (per-account, in the browser) -----------------------------
-function creationsKey() { return 'morphly-studio-creations-' + (account?.id || 'guest'); }
-function loadCreations() {
-  try { creations = JSON.parse(localStorage.getItem(creationsKey()) || '[]'); if (!Array.isArray(creations)) creations = []; } catch { creations = []; }
+// ---- my creations -----------------------------------------------------------
+async function loadCreations() {
+  if (!account) return;
+  try { creations = (await api('studio/creations')).creations; creationsFailed = false; } catch { creationsFailed = true; }
   renderNav();
+  if (currentPage === 'creations') renderDrafts();
+  // Pick up a video that was still generating when the page was closed or reloaded.
+  const pending = creations.find(d => d.status === 'pending');
+  if (!pending || following) return;
+  following = pending.id;
+  try {
+    const job = await settledJob(pending);
+    if (following === pending.id) following = null;
+    toast(job.status === 'complete' ? 'Video ready in My creations.' : job.output?.error || 'The video could not be generated.');
+    loadCreations();
+  } catch { if (following === pending.id) following = null; }
 }
-function rememberCreation(out) {
-  creations.unshift(out); creations = creations.slice(0, 60);
-  try { localStorage.setItem(creationsKey(), JSON.stringify(creations)); } catch {}
-  renderNav();
+function creationCard(d) {
+  const ready = d.status === 'complete' && d.video;
+  const state = ready ? '' : d.status === 'pending' ? 'Generating…' : d.error || 'This video could not be generated.';
+  const details = [new Date(d.date).toLocaleDateString(), d.resolution, d.duration && d.duration + ' seconds'].filter(Boolean).join(' · ');
+  const tag = ready ? 'button' : 'div';
+  return '<' + tag + ' class="draft"' + (ready ? ' data-open="' + esc(d.id) + '"' : '') + '><h3>' + esc(toolById(d.mode)?.model || 'Morphly') +
+    '</h3><p>' + esc(d.prompt || 'Saved video') + '</p>' + (state ? '<p class="draft-state">' + esc(state) + '</p>' : '') +
+    '<small>' + esc(details) + '</small></' + tag + '>';
 }
 function renderDrafts() {
-  $('draftsList').innerHTML = creations.length ? creations.map(d =>
-    '<button class="draft" data-open="' + esc(d.id) + '"><h3>' + esc(toolById(d.mode)?.model || 'Morphly') + '</h3><p>' + esc(d.prompt || 'Saved video') +
-    '</p><small>' + esc(new Date(d.date).toLocaleDateString()) + ' · ' + esc([d.resolution, d.duration].filter(Boolean).join(' · ')) + '</small></button>').join('')
-    : '<div class="empty-drafts"><h2>No creations yet.</h2><p>Generate a video in Creative Studio to see it here.</p></div>';
+  const empty = !account ? ['Sign in to see your creations.', 'Open Morphly to sign in.']
+    : creationsFailed ? ['Couldn’t load your creations.', 'Check your connection, then open this page again.']
+    : ['No creations yet.', 'Generate a video in Creative Studio to see it here.'];
+  $('draftsList').innerHTML = creations.length ? creations.map(creationCard).join('')
+    : '<div class="empty-drafts"><h2>' + empty[0] + '</h2><p>' + empty[1] + '</p></div>';
   document.querySelectorAll('[data-open]').forEach(btn => btn.onclick = () => {
     const d = creations.find(x => x.id === btn.dataset.open); if (!d) return;
+    if (busy) { toast('Wait for the current video to finish first.'); return; }
     selected = d.mode; lastOutput = d; showStudio(); renderTools(); renderNav(); renderForm(); renderResult(d);
   });
 }
@@ -540,7 +576,7 @@ function selectMode(id) {
   selected = id; lastOutput = null; showStudio(); renderTools(); renderNav(); renderForm(); closeMenu();
 }
 function showStudio() { currentPage = 'studio'; $('studio').hidden = false; $('creations').hidden = true; }
-function showCreations() { currentPage = 'creations'; $('studio').hidden = true; $('creations').hidden = false; renderDrafts(); renderNav(); closeMenu(); }
+function showCreations() { currentPage = 'creations'; $('studio').hidden = true; $('creations').hidden = false; renderDrafts(); renderNav(); closeMenu(); loadCreations(); }
 function reset() {
   if (busy) return;
   Object.values(files()).flat().forEach(item => URL.revokeObjectURL(item.url));

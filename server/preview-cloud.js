@@ -25,6 +25,8 @@ const sessionSeconds = 30 * 24 * 60 * 60;
 const cookieName = '__Host-morphly-preview';
 const tokenPattern = /^[a-f0-9]{64}$/;
 const terminal = new Set(['complete', 'failed', 'cancelled', 'unknown']);
+// Vidu's download links stop working after 24 hours.
+const videoLinkLife = 86_400_000;
 const toHash = value => createHash('sha256').update(value).digest('hex');
 const sessionCookie = (token, seconds) => cookieName + '=' + token + '; Max-Age=' + seconds + '; Path=/; Secure; HttpOnly; SameSite=Strict';
 
@@ -824,7 +826,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (error.status === 404) {
         await settle(row.id, 'failed', 0, { code: 'provider-missing', error: 'The video task could not be found.' });
       }
-      return;
+      return 'unreachable';
     }
     if (!viduSettled(result)) return;
     if (result.state !== 'success') {
@@ -843,14 +845,21 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     // Vidu's URLs expire in 24 hours, so copy the video (and its cover) into Supabase Storage.
     // If the copy fails, fall back to the Vidu URL so the user still receives what they paid for.
     let output;
+    // settle_run clears dispatch_input, so keep what "My creations" shows.
+    const details = { resolution: row.dispatch_input?.resolution ?? null, duration: row.dispatch_input?.duration ?? null };
     try {
       const stored = await studioStore.fetchAndSave(video.url, `${row.owner_id}/${row.id}.mp4`, 'video/mp4');
       const cover = video.cover
         ? await studioStore.fetchAndSave(video.cover, `${row.owner_id}/${row.id}.jpg`, 'image/jpeg').catch(() => null)
         : null;
-      output = { video: stored, cover, taskId: row.provider_job_id, stored: true };
+      output = { video: stored, cover, taskId: row.provider_job_id, stored: true, ...details };
     } catch {
-      output = { video: video.url, cover: video.cover, taskId: row.provider_job_id, stored: false, expires: true };
+      if (Date.now() - new Date(row.created_at).getTime() > videoLinkLife) {
+        await settle(row.id, 'failed', 0, { code: 'provider-expired',
+          error: 'The video expired before it could be saved. Your reserved credits were returned.' });
+        return;
+      }
+      output = { video: video.url, cover: video.cover, taskId: row.provider_job_id, stored: false, expires: true, ...details };
     }
     await settle(row.id, 'complete', charge, output);
   }
@@ -864,19 +873,42 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         'The video provider did not accept the request. Your reserved credits were returned.');
     }
     if (row.status === 'submitted') {
-      if (age > 1_200_000) {
-        await settle(row.id, 'failed', 0, { code: 'gateway-timeout', error: 'The video took too long. Your reserved credits were returned.' });
-      } else {
-        const [poll] = await database(sql => sql`
-          update morphly_workspace.runs set preview_polled_at = now()
-          where id = ${row.id} and status = 'submitted'
-            and (preview_polled_at is null or preview_polled_at < now() - interval '3 seconds')
-          returning id
-        `);
-        if (poll) await reconcileVideo(row);
+      const [poll] = await database(sql => sql`
+        update morphly_workspace.runs set preview_polled_at = now()
+        where id = ${row.id} and status = 'submitted'
+          and (preview_polled_at is null or preview_polled_at < now() - interval '3 seconds')
+        returning id
+      `);
+      if (poll) {
+        // Ask Vidu before giving up: the video may have finished while the page was closed.
+        const outcome = await reconcileVideo(row);
+        if (age > (outcome === 'unreachable' ? videoLinkLife : 1_200_000)) {
+          // This has no effect once the run is settled.
+          await settle(row.id, 'failed', 0, { code: 'gateway-timeout', error: 'The video took too long. Your reserved credits were returned.' });
+        }
       }
     }
     return send({ job: publicJob(await getRun(row.owner_id, row.id)), wallet: await walletSnapshot(row.owner_id) });
+  }
+
+  // Every Creative Studio run, including ones still generating, for "My creations".
+  async function listCreations(owner) {
+    const rows = await database(sql => sql`
+      select r.id, r.mode, r.status, r.result, r.dispatch_input, r.created_at, h.prompt
+      from morphly_workspace.runs r join morphly_workspace.run_history h on h.run_id = r.id
+      where r.owner_id = ${owner} and r.environment = ${environment} and r.provider = 'vidu'
+      order by r.created_at desc, r.id desc limit 60
+    `);
+    return send({ creations: rows.map(row => {
+      const status = ['complete', 'failed', 'cancelled'].includes(row.status) ? row.status : 'pending';
+      const details = status === 'pending' ? row.dispatch_input : row.result;
+      return {
+        id: row.id, mode: row.mode, status, prompt: row.prompt, date: row.created_at,
+        resolution: details?.resolution ?? null, duration: details?.duration ?? null,
+        ...(status === 'complete' && { video: row.result?.video, cover: row.result?.cover ?? null, expires: row.result?.expires === true }),
+        ...(status === 'failed' && { error: row.result?.error ?? null }),
+      };
+    }) });
   }
 
   async function start(owner, run, signal) {
@@ -1380,6 +1412,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (live && picture && uuid.test(picture[1]) && request.method === 'GET') return sendPicture(account.id, picture[1]);
       if (route === 'memory') return memory(request, account.id);
       if (route === 'jobs' && request.method === 'POST') return start(account.id, validateRun(await requestJson(request, imageRequestLimit)), request.signal);
+      if (route === 'studio/creations' && request.method === 'GET') return listCreations(account.id);
       const match = /^jobs\/([a-f0-9-]+)(\/cancel)?$/i.exec(route);
       if (match && uuid.test(match[1]) && request.method === (match[2] ? 'POST' : 'GET')) {
         return inspect(account.id, match[1], Boolean(match[2]));

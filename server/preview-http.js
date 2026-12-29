@@ -239,6 +239,19 @@ function trustedOrigins(env) {
   return new Set(origins.filter(value => typeof value === 'string' && value.startsWith('https://')));
 }
 
+// Say what failed without the message: database errors can quote user data in it.
+function failureSummary(request, error) {
+  const url = new URL(request.url);
+  const route = (url.pathname === '/api/gateway' ? url.searchParams.get('route') : url.pathname.slice(5)) || 'none';
+  const name = /^\w{1,40}$/.test(error?.name ?? '') ? error.name : 'Error';
+  const code = [error?.code, error?.cause?.code].find(value => /^\w{1,40}$/.test(value ?? ''));
+  const at = String(error?.stack || '').split('\n')
+    .map(line => /^\s+at .*[/\\]((?:server|api)[/\\][\w.-]+\.js:\d+)/.exec(line)?.[1]).find(Boolean);
+  // Long path segments are IDs or tokens.
+  const safeRoute = route.replace(/[^/]{20,}/g, ':id').replace(/[^\w/:.-]/g, '_').slice(0, 80);
+  return [request.method, safeRoute, name, code && 'code=' + code, at && 'at=' + at].filter(Boolean).join(' ');
+}
+
 export function createPreviewHandler({ demoProvider, cloud, env = process.env, transport = fetch }) {
   const origins = trustedOrigins(env);
   const fallbackToken = env.MORPHLY_RESEARCH_FALLBACK_TOKEN;
@@ -316,6 +329,7 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env, t
       throw new PreviewError(404, 'Endpoint unavailable.');
     } catch (error) {
       const status = error instanceof PreviewError ? error.status : 500;
+      if (status === 500) console.error('Morphly request failed: ' + failureSummary(request, error));
       return send({ error: status === 500 ? 'Morphly couldn’t finish the request.' : error.message }, status);
     }
   };

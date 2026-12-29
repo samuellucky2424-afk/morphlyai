@@ -209,3 +209,34 @@ test('the web fallback requires its service token and only forwards the public q
   assert.equal(sent.searchParams.get('count'), '3');
   assert.deepEqual((await response.json()).results, [{ title: 'Fixture', url: 'https://example.org/', body: 'Article' }]);
 });
+
+test('unexpected failures are logged with a cause but no private data', async t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const fail = error => createPreviewHandler({
+    env: { MORPHLY_ORIGIN: origin }, demoProvider: {}, cloud: { async handle() { throw error; } },
+  });
+  const request = path => new Request(origin + path, { headers: { Cookie: 'private-cookie' } });
+  const id = randomUUID();
+  const denied = Object.assign(new Error('password authentication failed for user "private-user"'),
+    { name: 'PostgresError', code: '28P01' });
+
+  const response = await fail(denied)(request('/api/jobs/' + id + '?q=private-query'));
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: 'Morphly couldn’t finish the request.' });
+  const [line] = logged.mock.calls[0].arguments;
+  assert.match(line, /^Morphly request failed: GET jobs\/:id PostgresError code=28P01 at=server\/preview-http\.test\.js:\d+$/);
+
+  await fail(new TypeError('private text'))(request('/api/gateway?route=' + encodeURIComponent('session\nforged!')));
+  assert.match(logged.mock.calls[1].arguments[0], /^Morphly request failed: GET session_forged_ TypeError at=\S+$/);
+
+  // Thrown values without the usual error fields still get a response.
+  assert.equal((await fail(null)(request('/api/session'))).status, 500);
+  assert.equal(logged.mock.calls[2].arguments[0], 'Morphly request failed: GET session Error');
+  assert.equal(logged.mock.callCount(), 3);
+});
+
+test('expected refusals are not logged as failures', async t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  assert.equal((await handle(new Request(origin + '/api/missing'))).status, 404);
+  assert.equal(logged.mock.callCount(), 0);
+});

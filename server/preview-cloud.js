@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
-import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, wantsPicture } from './inference.js';
+import { allowsEdit, answerLimitReached, buildMessages, codeCompleted, createInference, currentResearchStage, finalAnswer, imageFailure, generatedImage, generatedPage, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, retiredImageEndpoint, searchBrave, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
 import { CodeToolError, createCodeTools, finishedStep, maxCodeSteps, parseToolCall, pendingStep, settledSteps } from './code-tools.js';
 import { createExperiential, defaultQuality, qualityTiers, reserveFor } from './experiential.js';
 import { demoChatAdvice } from './providers.js';
@@ -1051,7 +1051,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       const activityAt = activityTime(row, provider);
       const credits = row.purpose === 'activation' ? Number(row.reserved)
         : row.dispatch_input?.picture ? modes.chat.charge
-        : row.mode === 'image' ? 48 : modes[row.mode].charge;
+        : row.mode === 'image' ? 48
+        : tokenCharge(usageTokens(provider.output), modes[row.mode].charge, Number(row.reserved));
       await settle(row.id, 'complete', credits, output, activityAt);
     } else if (provider.status === 'IN_PROGRESS' && row.dispatch_input?.researchProfile && !cancel) {
       const stage = currentResearchStage(await inference.stream(row.provider_job_id, row.endpoint_id).catch(() => null));

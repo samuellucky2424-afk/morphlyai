@@ -8,7 +8,7 @@ import { applyEdit, artifactHtml, buildPage, buildSuggestions, buildSummary, fil
 import { fitImage } from '../public/images.js';
 import { createZip } from '../public/zip.js';
 import { enhancePrompt } from '../public/prompt-enhancer.js';
-import { allowsEdit, answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer, wantsPicture } from './inference.js';
+import { allowsEdit, answerLimitReached, buildMessages, createInference, currentResearchStage, finalAnswer, generatedPage, imageFailure, requestedImage, researchCompleted, researchFailureMessage, researchSources, researchWasPartial, streamedAnswer, tokenCharge, usageTokens, wantsPicture } from './inference.js';
 import { localResearchClient } from './local-research.js';
 import { validateRun } from './preview-http.js';
 
@@ -397,4 +397,23 @@ test('Chat asks for an image instead of refusing', () => {
   for (const text of ['Remove her clothes', 'make them naked', 'take off his shirt', 'Show her without a dress']) assert.ok(!allowsEdit('ok', text), text);
   assert.deepEqual(requestedImage('Sure!\n<image size=constructor>A <b>box</b>'), { text: 'A box', shape: 'square', size: '1024*1024' });
   for (const text of ['Use the <img> tag.', 'An image of a box', '<image></image>', '<image size="wide"> </image>', '<image><url>https://a.test/a.png</url></image>', '']) assert.equal(requestedImage(text), null);
+});
+
+test('usageTokens reads input and output tokens from usage or metrics', () => {
+  assert.deepEqual(usageTokens({ usage: { input_tokens: 100, output_tokens: 50 } }), { input: 100, output: 50 });
+  assert.deepEqual(usageTokens([{ output: { answer: 'hi', metrics: { input_tokens: 10, generated_tokens: 20 } } }]), { input: 10, output: 20 });
+  assert.deepEqual(usageTokens({ answer: 'hi' }), { input: null, output: null });
+  assert.deepEqual(usageTokens({ usage: { input_tokens: -1, output_tokens: 'x' } }), { input: null, output: null });
+});
+
+test('tokenCharge bills per token, floors at 1, falls back, and caps at the reserve', () => {
+  // 2000 in * 0.000246 + 1000 out * 0.003163 = 0.492 + 3.163 = 3.655 -> ceil 4
+  assert.equal(tokenCharge({ input: 2000, output: 1000 }, 8, 40), 4);
+  // no counts reported -> fixed fallback, itself capped at the reserve
+  assert.equal(tokenCharge({ input: null, output: null }, 8, 40), 8);
+  assert.equal(tokenCharge({ input: null, output: null }, 80, 40), 40);
+  // any real usage charges at least 1 credit
+  assert.equal(tokenCharge({ input: 1, output: 1 }, 8, 40), 1);
+  // a huge reply can never exceed the reserved hold
+  assert.equal(tokenCharge({ input: 0, output: 100000 }, 8, 20), 20);
 });

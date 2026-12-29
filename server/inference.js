@@ -25,6 +25,29 @@ export function finalAnswer(output) {
   return text.trim().slice(0, 14000);
 }
 
+// Token counts the worker reports for a completed request, from either the streamed metrics
+// or the non-streamed usage block. Null means the worker did not report that count.
+export function usageTokens(output) {
+  const final = completion(output);
+  const source = final?.usage ?? final?.metrics ?? {};
+  const read = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  return { input: read(source.input_tokens), output: read(source.output_tokens ?? source.generated_tokens) };
+}
+
+// Per-token price in credits: 3x the cost of the priciest GPU in the live pool (RTX 4090 at
+// $1.34/hr), so a cheaper card only widens the margin. 1 credit = 14 NGN and 1 USD = 1,388 NGN,
+// so 1 credit = $0.010086. Output assumes ~35 tok/s generation, input (prefill) ~450 tok/s.
+const tokenCreditRate = { input: 0.000246, output: 0.003163 };
+
+// Credits to charge for one completed request. Falls back to the fixed mode price when the worker
+// reported no token counts, charges at least 1 credit, and never exceeds the reserved hold —
+// settle_run rejects a charge above the reservation, so the reserve is the most a request can cost.
+export function tokenCharge({ input, output }, fallback, cap) {
+  if (input == null && output == null) return Math.min(fallback, cap);
+  const raw = (input ?? 0) * tokenCreditRate.input + (output ?? 0) * tokenCreditRate.output;
+  return Math.min(Math.max(1, Math.ceil(raw)), cap);
+}
+
 const imageFailures = new Map([
   ['Image reading is unavailable.', 'Image reading is unavailable right now.'],
   ['Attach a JPEG or PNG image.', 'An image could not be read.'],

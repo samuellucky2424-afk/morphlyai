@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
+import { videoResolutions, videoDurations } from '../public/studio-pricing.js';
 import { codeToolPath } from './code-tools.js';
 import { searchBrave } from './inference.js';
 
@@ -89,6 +90,26 @@ export function validateRun(body) {
       throw new PreviewError(400, 'Attach up to three JPEG or PNG images.');
     }
   }
+  let video;
+  if (body.mode === 'video') {
+    if (!Array.isArray(images) || images.length !== 1) {
+      throw new PreviewError(400, 'Attach one image to animate.');
+    }
+    if (typeof body.resolution !== 'string' || !videoResolutions.includes(body.resolution)) {
+      throw new PreviewError(400, 'Choose a supported video resolution.');
+    }
+    if (!Number.isInteger(body.duration) || !videoDurations.includes(body.duration)) {
+      throw new PreviewError(400, 'Choose a supported video duration.');
+    }
+    if (body.audio !== undefined && typeof body.audio !== 'boolean') {
+      throw new PreviewError(400, 'The audio setting must be on or off.');
+    }
+    if (body.seed !== undefined && (!Number.isInteger(body.seed) || body.seed < 0 || body.seed > 2_147_483_647)) {
+      throw new PreviewError(400, 'The seed must be a whole number.');
+    }
+    video = { resolution: body.resolution, duration: body.duration,
+      audio: body.audio !== false, ...(body.seed !== undefined && { seed: body.seed }) };
+  }
   const edit = body.edit;
   if (edit !== undefined && (body.mode !== 'build' || !edit || !editTypes.includes(edit.type) ||
       !Number.isInteger(edit.section) || edit.section < -1 || edit.section > 8 ||
@@ -103,6 +124,7 @@ export function validateRun(body) {
     ...(body.researchProfile !== undefined && { researchProfile: body.researchProfile }),
     ...(body.quality !== undefined ? { quality: body.quality } : {}),
     ...(images && { images }),
+    ...(video && video),
     ...(edit && { edit: { section: edit.section, type: edit.type, item: edit.item, piece: edit.piece, label: edit.label } }),
   };
 }

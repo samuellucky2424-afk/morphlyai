@@ -10,6 +10,11 @@ export const viduVideoRates = {
   'viduq4-preview': { '540p': 9, '720p': 16, '1080p': 16, '4K': 64 },
 };
 
+// The model and options the Creative Studio video tool offers.
+export const studioVideoModel = 'viduq4-preview';
+export const videoResolutions = Object.freeze(['540p', '720p', '1080p', '4K']);
+export const videoDurations = Object.freeze([3, 5, 8, 10, 12, 16]);
+
 // Conversion to Morphly credits. 1 Vidu credit = $0.005; Morphly charges 3x the provider cost;
 // 1 Morphly credit = 14 NGN and 1 USD = 1,388 NGN. If any of these change, update them here.
 export const viduCreditUsd = 0.005;

@@ -22,3 +22,15 @@ drop policy if exists "studio-videos public read" on storage.objects;
 create policy "studio-videos public read" on storage.objects
   for select to anon, authenticated
   using (bucket_id = 'studio-videos');
+
+-- Creative Studio runs use a new 'video' mode and the Vidu provider, so widen the run/conversation
+-- mode checks and the run provider check to accept them.
+alter table morphly_workspace.runs drop constraint runs_mode_check;
+alter table morphly_workspace.runs add constraint runs_mode_check
+  check (mode in ('chat', 'reason', 'build', 'image', 'research', 'code', 'video'));
+alter table morphly_workspace.conversations drop constraint conversations_mode_check;
+alter table morphly_workspace.conversations add constraint conversations_mode_check
+  check (mode in ('chat', 'reason', 'build', 'image', 'research', 'code', 'video'));
+alter table morphly_workspace.runs drop constraint runs_provider_check;
+alter table morphly_workspace.runs add constraint runs_provider_check
+  check (provider in ('demo', 'runpod', 'experiential', 'vidu'));

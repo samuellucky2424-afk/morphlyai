@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f5f3ef">
+<title>Creative Studio — Morphly</title>
+<meta name="description" content="Create video, advertisements, drama scenes and talking avatars in Morphly Creative Studio.">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/morphly-icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/morphly-icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="/morphly-icon-180.png">
+<link rel="stylesheet" href="/studio.css">
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar" id="sidebar" aria-label="Main navigation">
+<div class="brand"><a href="/" class="brand-home" aria-label="Morphly home"><img class="brand-logo" src="/morphly-logo.png" alt="Morphly"></a><button class="icon-btn close-nav" id="closeNav" aria-label="Close menu">×</button></div>
+<button class="new-button" id="newProject"><span>＋</span> New project</button>
+<nav class="nav">
+<a href="/" class="nav-item"><span class="nav-icon">message</span>Chat</a>
+<a href="/" class="nav-item"><span class="nav-icon">sparkles</span>Deep Reasoning</a>
+<a href="/" class="nav-item"><span class="nav-icon">folder</span>Build</a>
+<a href="/" class="nav-item"><span class="nav-icon">code</span>Code</a>
+<a href="/" class="nav-item"><span class="nav-icon">globe</span>Web Research</a>
+<a href="/" class="nav-item"><span class="nav-icon">templates</span>Templates</a>
+<button class="nav-item current" id="studioNav"><span class="nav-icon">sparkles</span>Creative Studio</button>
+<button class="nav-item" id="creationsNav"><span class="nav-icon">folder</span>My creations <span class="nav-count" id="draftCount"></span></button>
+<div class="nav-label">CREATE</div>
+<div id="sideModes"></div>
+</nav>
+<div class="sidebar-bottom"><div class="wallet"><div class="wallet-top"><span>Wallet</span><span class="wallet-status" id="walletStatus">—</span></div><strong id="walletCredits">— credits</strong><span class="wallet-note" id="walletNote">Your Morphly wallet</span><div class="wallet-line"></div></div>
+<div class="account"><div class="avatar" id="accountAvatar">M</div><div><strong id="accountName">My workspace</strong><small id="accountEmail">Morphly AI</small></div><button class="icon-btn theme-button" id="theme" aria-label="Toggle theme">☾</button></div></div>
+</aside><div class="scrim" id="scrim"></div>
+<main class="main"><header class="topbar"><button class="icon-btn open-nav" id="openNav" aria-label="Open menu">☰</button><div class="breadcrumb"><span>Morphly</span><span class="slash">/</span><span>Creative Studio</span></div><div class="top-actions"><button class="top-link" id="topCreations">My creations</button><span class="mobile-avatar">M</span></div></header>
+<div class="content" id="studio">
+<section class="intro"><div class="intro-copy"><h1>Create with Morphly.</h1><p>Bring your ideas, products and characters to life.</p></div><div class="intro-emblem" aria-hidden="true">✳</div></section>
+<div class="tools" id="tools" aria-label="Creative tools"></div>
+<div class="workspace">
+<section class="composer surface"><div class="panel-head"><div><div class="tool-label" id="toolLabel"></div><h2 id="panelTitle"></h2><p id="panelDescription"></p></div><button class="icon-btn reset-button" id="reset" aria-label="Reset form" title="Reset form">↺</button></div><form id="creationForm" novalidate><div id="dynamicFields"></div><div class="action-bar"><div class="estimate"><span class="estimate-dot"></span><div><strong id="estimateValue">Credit estimate</strong><small id="estimateNote">Sign in to generate.</small></div></div><button class="primary" type="submit"><span>✦</span> <span id="generateText">Generate</span></button></div></form></section>
+<section class="output surface"><div class="output-head"><div><h2>Preview</h2><p id="outputHint">Your video will appear here.</p></div><span class="mini-pill" id="previewAspect">16:9</span></div><div id="previewStage" class="preview-stage"><div class="empty-preview"><div class="film-icon"><span></span><span></span><span></span><b>▷</b></div><strong>Ready when you are.</strong><p>Add your creative brief and generate a video.</p></div></div><div class="output-foot"><span id="previewMeta">Video output</span><button class="subtle" id="downloadVideo" type="button" hidden>Download</button></div></section>
+</div>
+<div class="bottom-note"><span>✦</span> Create responsibly. Use media and likenesses you own or have permission to use.</div>
+</div>
+<div id="creations" class="content creations-page" hidden><section class="intro"><div><h1>My creations.</h1><p>Videos you generate in Creative Studio.</p></div><button class="primary" id="backToStudio">New project</button></section><div id="draftsList" class="drafts-list"></div></div>
+</main></div>
+<div class="modal-backdrop" id="modalBackdrop" hidden><div class="modal surface" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><button class="icon-btn modal-close" id="closeModal" aria-label="Close">×</button><div class="brand-mark modal-mark">✦</div><h2 id="modalTitle">Review your request.</h2><p id="modalNote">Confirm the details below. Generating holds credits from your wallet and charges only what the video costs.</p><div class="review" id="review"></div><button class="primary" id="confirmGenerate"><span>✦</span> <span id="confirmText">Generate</span></button><button class="subtle modal-back" id="cancelModal">Back to editing</button></div></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<script type="module" src="/studio.js"></script>
+</body>
+</html>

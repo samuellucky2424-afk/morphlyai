@@ -36,12 +36,21 @@ test('validateRun rejects malformed Creative Studio video requests', () => {
   const image = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40);
   const base = { requestId: randomUUID(), threadId: randomUUID(), mode: 'video', prompt: 'move it',
     images: [image], resolution: '720p', duration: 5 };
-  assert.throws(() => validateRun({ ...base, images: undefined }), /Attach one image/);
-  assert.throws(() => validateRun({ ...base, images: [image, image] }), /Attach one image/);
+  assert.throws(() => validateRun({ ...base, images: undefined }), /JPEG or PNG images/);
+  assert.throws(() => validateRun({ ...base, images: [image, image] }), /exactly one image/);
   assert.throws(() => validateRun({ ...base, resolution: '8K' }), /resolution/);
   assert.throws(() => validateRun({ ...base, duration: 7 }), /duration/);
   assert.throws(() => validateRun({ ...base, audio: 'yes' }), /audio/);
   assert.throws(() => validateRun({ ...base, seed: -1 }), /seed/);
+  assert.throws(() => validateRun({ ...base, aspect: '5:2' }), /aspect ratio/);
+  // Reference-to-video and the other reference tools accept several images.
+  const ref = validateRun({ ...base, source: 'reference', images: [image, image], aspect: '16:9' });
+  assert.equal(ref.source, 'reference');
+  assert.equal(ref.aspect, '16:9');
+  assert.throws(() => validateRun({ ...base, mode: 'edit', images: [image] }), /isn’t available yet/);
+  const ad = validateRun({ requestId: randomUUID(), threadId: randomUUID(), mode: 'ads',
+    prompt: 'a bright product spot', images: [image], resolution: '720p', duration: 8 });
+  assert.equal(ad.mode, 'ads');
 });
 
 test('the Vercel guest preview only invokes the demo and sets credit amounts on the server', async () => {

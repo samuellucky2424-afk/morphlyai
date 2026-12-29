@@ -5,15 +5,20 @@
 // Vidu bills per task in "credits" at a published unit price; the exact credits a video consumes
 // are returned by the API, but the cost is deterministic per model/resolution/duration, so we can
 // show and reserve the price up front. Rates are credits/second from
-// https://platform.vidu.com/docs/overview/pricing (viduq4-preview; 2K is not offered for it).
+// https://platform.vidu.com/docs/overview/pricing (viduq4-preview; img2video and reference2video
+// share the same rates). 2K is accepted by the model but has no published rate, so we estimate it
+// at 40 — on the high side on purpose: the final charge is capped at the credits Vidu actually
+// reports, so over-estimating only holds a little extra briefly (refunded on settle) and never
+// causes an over-charge.
 export const viduVideoRates = {
-  'viduq4-preview': { '540p': 9, '720p': 16, '1080p': 16, '4K': 64 },
+  'viduq4-preview': { '540p': 9, '720p': 16, '1080p': 16, '2K': 40, '4K': 64 },
 };
 
-// The model and options the Creative Studio video tool offers.
+// The model every Creative Studio video tool runs on, and the full option sets.
 export const studioVideoModel = 'viduq4-preview';
-export const videoResolutions = Object.freeze(['540p', '720p', '1080p', '4K']);
+export const videoResolutions = Object.freeze(['540p', '720p', '1080p', '2K', '4K']);
 export const videoDurations = Object.freeze([3, 5, 8, 10, 12, 16]);
+export const videoAspects = Object.freeze(['16:9', '9:16', '1:1', '4:3', '3:4']);
 
 // Conversion to Morphly credits. 1 Vidu credit = $0.005; Morphly charges 3x the provider cost;
 // 1 Morphly credit = 14 NGN and 1 USD = 1,388 NGN. If any of these change, update them here.

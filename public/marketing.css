@@ -27,6 +27,7 @@ button { font: inherit; cursor: pointer; }
 .masthead { border-bottom: 1px solid var(--line); }
 .footer { border-top: 1px solid var(--line); }
 .wordmark { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font-size: 1.25rem; font-weight: 750; }
+.wordmark-logo { display: block; height: 30px; width: auto; }
 .mark { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--olive); color: #fffdf3; }
 nav { display: flex; align-items: center; flex-wrap: wrap; gap: clamp(14px, 3vw, 30px); }
 nav > a, .footer button { text-decoration: none; font-size: .91rem; }

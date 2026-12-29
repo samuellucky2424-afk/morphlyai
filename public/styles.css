@@ -68,6 +68,8 @@ button { border: 0; background: transparent; }
 .app { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); height: 100dvh; }
 .sidebar { display: flex; flex-direction: column; min-height: 0; padding: 12px; background: var(--sidebar); border-right: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 8px; width: fit-content; margin-bottom: 13px; text-decoration: none; font-weight: 690; font-size: 19px; letter-spacing: -.055em; }
+.brand-logo { display: block; height: 24px; width: auto; }
+:root[data-theme="dark"] .brand-logo { filter: brightness(0) invert(1); }
 .brand-mark { width: 28px; height: 28px; border-radius: 8px; background: var(--dark); color: var(--inverse); font-size: 16px; }
 .new-chat, .nav-item, .recent-item { display: flex; align-items: center; width: 100%; gap: 9px; border-radius: 10px; text-align: left; white-space: nowrap; }
 .new-chat { padding: 0 10px; min-height: 35px; border: 1px solid var(--line-strong); background: var(--surface); font-weight: 620; }

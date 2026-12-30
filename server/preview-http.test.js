@@ -98,8 +98,27 @@ test('validateRun accepts the Vidu solution tools and normalizes their fields', 
   assert.throws(() => validateRun({ ...id(), mode: 'shortplay', scriptName: '', scriptContent: 'x', resolution: '1080p' }), /title of up to 20/);
   assert.throws(() => validateRun({ ...id(), mode: 'shortplay', scriptName: 'T', scriptContent: '', resolution: '1080p' }), /script of up to/);
 
-  // Trending Replicate is gated until the upload pipeline ships.
-  assert.throws(() => validateRun({ ...id(), mode: 'trending', images: [image], resolution: '1080p' }), /isn’t available yet/);
+});
+
+test('Trending Replicate requires an owned upload reference, usable images and permission', () => {
+  const upload = randomUUID() + '.mov';
+  const image = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40);
+  const base = { requestId: randomUUID(), threadId: randomUUID(), mode: 'trending', upload,
+    images: Array(7).fill(image), resolution: '1080p', aspect: '4:3', consent: true };
+  const run = validateRun({ ...base, videoSeconds: 1, removeAudio: false });
+  assert.deepEqual([run.upload, run.images.length, run.resolution, run.aspect], [upload, 7, '1080p', '4:3']);
+  assert.deepEqual([run.prompt, run.trendingPrompt, run.videoSeconds, run.removeAudio], ['Trending Replicate', '', undefined, undefined]);
+  assert.equal(validateRun({ ...base, prompt: ' Change the background. ' }).trendingPrompt, 'Change the background.');
+  for (const [fields, message] of [
+    [{ upload: undefined, video: 'https://example.test/video.mp4' }, /uploaded source video/],
+    [{ upload: '../' + upload }, /uploaded source video/],
+    [{ images: Array(8).fill(image) }, /1 to 7/],
+    [{ images: [] }, /1 to 7/],
+    [{ aspect: '4:1' }, /aspect ratio/],
+    [{ resolution: '2K' }, /resolution/],
+    [{ prompt: 'x'.repeat(2001) }, /2000 characters/],
+    [{ consent: 'true' }, /permission/],
+  ]) assert.throws(() => validateRun({ ...base, ...fields }), message);
 });
 
 test('the Vercel guest preview only invokes the demo and sets credit amounts on the server', async () => {

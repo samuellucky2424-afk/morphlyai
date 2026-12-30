@@ -3,13 +3,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createPreviewCloud } from './preview-cloud.js';
 import { createPreviewHandler } from './preview-http.js';
+import { studioReserveCredits, videoCreditsFromVidu } from '../public/studio-pricing.js';
 
 const origin = 'https://morphly-preview.example.test';
 const cookie = '__Host-morphly-preview=' + 'a'.repeat(64);
 const account = { id: randomUUID(), email: 'member@example.test' };
 const hours = count => new Date(Date.now() - count * 3_600_000);
 
-function studio({ rows = [], history = [], run, state = 'success', copy = true, session }) {
+function studio({ rows = [], history = [], run, state = 'success', copy = true, session, sourceFile }) {
   const env = {
     MORPHLY_ORIGIN: origin, MORPHLY_LIVE: '1', MORPHLY_TEXT_PROVIDER: 'runpod', MORPHLY_ACTIVATION_CREDITS: '24',
     SUPABASE_URL: 'https://morphly-test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'fixture', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
@@ -19,7 +20,9 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
   const queries = [];
   const settled = [];
   const hangups = [];
-  let playbackReported = false;
+  const providerRequests = [];
+  const removedUploads = [];
+  let uploadPath, playbackReported = false;
   class Socket extends EventTarget {
     constructor(url) { super(); hangups.push(url); queueMicrotask(() => this.dispatchEvent(new Event('close'))); }
     close() {}
@@ -49,6 +52,20 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
           return [{ applied: settled.length === 1 }];
         }
         if (text.includes('set preview_polled_at')) return [{ id: run.id }];
+        if (sourceFile) {
+          if (text.includes('count(*) filter')) return [{ open: 0, gpu: 0 }];
+          if (text.includes('select greatest(available - referral_debit, 0) as available') && !text.includes(' as owed')) return [{ available: 1000 }];
+          if (text.includes('select mode from morphly_workspace.conversations')) return [{ mode: 'trending' }];
+          if (text.includes('reserve_run')) {
+            run = { ...submitted(new Date()), status: 'reserved', mode: values[4], reserved: values[8] };
+            return [{ id: run.id }];
+          }
+          if (text.includes("set status = 'dispatching'")) {
+            Object.assign(run, { status: 'dispatching', dispatch_input: values[0] });
+            return [{ id: run.id }];
+          }
+          if (text.includes("set status = 'submitted'")) Object.assign(run, { status: 'submitted', provider_job_id: values[0] });
+        }
         if (text.includes('from morphly_workspace.runs where owner_id = ? and environment = ? and id = ?')) {
           return [settled[0] ? { ...run, status: settled[0].status, result: settled[0].result, charged: settled[0].credits } : run];
         }
@@ -58,8 +75,28 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
       sql.json = value => value;
       return work(sql);
     } }),
-    async transport(url) {
+    async transport(url, options) {
       const { hostname, pathname } = new URL(url);
+      if (sourceFile && pathname.endsWith('/object/list/studio-uploads')) return Response.json([]);
+      if (sourceFile && pathname.includes('/object/upload/sign/studio-uploads/')) {
+        uploadPath = pathname.split('/studio-uploads/')[1];
+        return Response.json({ url: '/upload-fixture' });
+      }
+      if (sourceFile && pathname.includes('/object/sign/studio-uploads/')) {
+        return pathname.endsWith('/' + uploadPath) ? Response.json({ signedURL: '/read-fixture' }) : new Response(null, { status: 404 });
+      }
+      if (sourceFile && pathname.endsWith('/read-fixture')) {
+        const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(options.headers.range);
+        return new Response(sourceFile.subarray(Number(first), Number(last) + 1), { status: 206,
+          headers: { 'content-range': `bytes ${first}-${last}/${sourceFile.length}` } });
+      }
+      if (sourceFile && pathname.endsWith('/object/studio-uploads') && options.method === 'DELETE') {
+        removedUploads.push(...JSON.parse(options.body).prefixes);
+      }
+      if (pathname === '/ent/v2/trending-replicate') {
+        providerRequests.push(JSON.parse(options.body));
+        return Response.json({ task_id: 'task-fixture' });
+      }
       if (pathname.includes('/storage/')) return Response.json({});
       if (pathname.startsWith('/live/v1/lives/')) return Response.json({ live: session });
       if (hostname === 'cdn.example.test') return new Response('video', { status: copy ? 200 : 403 });
@@ -67,7 +104,7 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
     },
   });
   const handle = createPreviewHandler({ env, cloud });
-  return { settled, queries, hangups, get: (path, headers = { cookie }) => handle(new Request(origin + path, { headers })),
+  return { settled, queries, hangups, providerRequests, removedUploads, get: (path, headers = { cookie }) => handle(new Request(origin + path, { headers })),
     post: (path, body) => handle(new Request(origin + path, { method: 'POST', body: JSON.stringify(body),
       headers: { cookie, origin, 'content-type': 'application/json' } })) };
 }
@@ -119,6 +156,55 @@ test('a video that finished while the page was closed is still delivered', async
   assert.match(job.output.video, /\/studio-videos\//);
   assert.equal(job.output.resolution, '720p');
   assert.equal(settled[0].status, 'complete');
+});
+
+function sourceClip(duration) {
+  const file = Buffer.alloc(60);
+  file.writeUInt32BE(12, 0); file.write('ftypisom', 4);
+  file.writeUInt32BE(48, 12); file.write('moov', 16);
+  file.writeUInt32BE(40, 20); file.write('mvhd', 24);
+  file.writeUInt32BE(1000, 40); file.writeUInt32BE(duration * 1000, 44);
+  return file;
+}
+
+test('Trending Replicate submits a signed source and settles through the standard Studio billing flow', async () => {
+  const images = ['data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40)];
+  for (const [state, status, charge] of [['success', 'complete', videoCreditsFromVidu(10)], ['failed', 'failed', 0]]) {
+    const { get, post, settled, queries, providerRequests, removedUploads } = studio({ sourceFile: sourceClip(5.1), state });
+    const signed = await post('/api/studio/upload', { type: 'video/mp4' });
+    assert.equal(signed.status, 201);
+    const { upload } = await signed.json();
+    const maxCredits = studioReserveCredits('trending', '720p', 6);
+    const added = await post('/api/jobs', { requestId: randomUUID(), threadId: randomUUID(), mode: 'trending',
+      upload, images, resolution: '720p', aspect: '9:16', consent: true, maxCredits, videoSeconds: 1 });
+    assert.equal(added.status, 202);
+    const { job } = await added.json();
+    assert.equal(job.reserved, maxCredits);
+    assert.equal(job.status, 'pending');
+    assert.deepEqual(providerRequests, [{ video_url: 'https://morphly-test.supabase.co/storage/v1/read-fixture',
+      images, resolution: '720p', aspect_ratio: '9:16', remove_audio: true }]);
+    const hold = queries.find(query => query.text.includes('reserve_run'));
+    assert.deepEqual(hold.values.slice(4), ['trending', 'vidu', 'vidu', 'vidu-video-2x-v1', maxCredits]);
+    const polled = (await (await get('/api/jobs/' + job.id)).json()).job;
+    assert.equal(polled.status, status);
+    assert.equal(settled[0].credits, charge);
+    if (status === 'complete') {
+      assert.match(polled.output.video, /\/studio-videos\//);
+      assert.equal(polled.output.duration, 6);
+    }
+    assert.deepEqual(removedUploads, [account.id + '/' + upload]);
+  }
+});
+
+test('Trending Replicate rejects under-length uploads before any credits are held', async () => {
+  const { post, queries, providerRequests } = studio({ sourceFile: sourceClip(4.9) });
+  const { upload } = await (await post('/api/studio/upload', { type: 'video/quicktime' })).json();
+  const result = await post('/api/jobs', { requestId: randomUUID(), threadId: randomUUID(), mode: 'trending',
+    upload, images: ['data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40)], resolution: '540p', consent: true });
+  assert.equal(result.status, 400);
+  assert.match((await result.json()).error, /5 and 180 seconds/);
+  assert.equal(queries.some(query => query.text.includes('reserve_run')), false);
+  assert.deepEqual(providerRequests, []);
 });
 
 test('a video that never finishes, or whose link expired, is refunded', async () => {

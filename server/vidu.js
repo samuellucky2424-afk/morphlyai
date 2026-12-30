@@ -186,7 +186,7 @@ export function createVidu({ key, transport = fetch, base = 'https://api.vidu.co
     },
     // One-click Trending Replicate: POST /ent/v2/trending-replicate — re-create a source video with
     // your product/character images. video is a public URL (uploaded out-of-band; too big for base64).
-    async submitTrending({ video, images: imageList, prompt, aspect, resolution, removeAudio }) {
+    async submitTrending({ video, images: imageList, prompt, aspect, resolution }) {
       if (typeof video !== 'string' || !video) throw new Error('A source video is required.');
       const list = images(imageList);
       if (list.length < 1 || list.length > 7) throw new Error('One to seven images are required.');
@@ -195,7 +195,7 @@ export function createVidu({ key, transport = fetch, base = 'https://api.vidu.co
         ...(typeof prompt === 'string' && prompt.trim() ? { prompt: prompt.trim().slice(0, 2000) } : {}),
         aspect_ratio: viduAspect(aspect),
         resolution: solutionResolution(resolution),
-        remove_audio: removeAudio === true,
+        remove_audio: true,
       }, { timeout: 45000 });
     },
     // S3 Editing, offline: POST /ent/s_editing/offline — edit an uploaded video. The output keeps the

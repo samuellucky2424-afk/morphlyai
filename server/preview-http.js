@@ -3,7 +3,7 @@ import { editPieces, editTypes } from '../public/artifact.js';
 import { modes, researchModes } from '../public/modes.js';
 import { videoDurations, videoAspects, scriptProblem, trackProblem, liveResolutions } from '../public/studio-pricing.js';
 import { audioSeconds } from '../public/studio-audio.js';
-import { studioTool } from '../public/studio-tools.js';
+import { studioTool, trendingPromptLimit } from '../public/studio-tools.js';
 import { codeToolPath } from './code-tools.js';
 import { searchBrave } from './inference.js';
 
@@ -73,6 +73,11 @@ const dramaAdsDurations = new Set([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20,
 function validImages(list, max) {
   return Array.isArray(list) && list.length >= 1 && list.length <= max &&
     list.every(image => typeof image === 'string' && image.length <= 1_400_000 && imageData.test(image));
+}
+
+function validVideoUpload(value) {
+  const name = typeof value === 'string' ? /^(.{36})\.(?:mp4|mov)$/.exec(value)?.[1] : '';
+  return uuid.test(name || '');
 }
 
 function studioImagesMessage(studio) {
@@ -171,6 +176,15 @@ function validateStudio(studio, body, prompt) {
       ...(body.ttsSpeed !== undefined && { ttsSpeed: body.ttsSpeed }),
       lipsync: body.lipsync !== false, addSubtitle: body.addSubtitle === true };
   }
+  if (api === 'trending') {
+    if (!validVideoUpload(body.upload)) throw new PreviewError(400, 'Add an uploaded source video.');
+    if (!validImages(body.images, studio.maxImages)) throw new PreviewError(400, studioImagesMessage(studio));
+    if (body.prompt !== undefined && (typeof body.prompt !== 'string' || body.prompt.length > trendingPromptLimit)) {
+      throw new PreviewError(400, 'Use a prompt of up to ' + trendingPromptLimit + ' characters.');
+    }
+    if (body.consent !== true) throw new PreviewError(400, 'Confirm you have permission to use the footage and images.');
+    return { upload: body.upload, images: body.images, trendingPrompt: prompt, resolution: resolution(), ...aspect() };
+  }
   if (api === 'edit') {
     if (body.images !== undefined && !validImages(body.images, studio.maxImages)) throw new PreviewError(400, studioImagesMessage(studio));
     const fields = { ...(body.images && { images: body.images }), resolution: resolution() };
@@ -179,8 +193,7 @@ function validateStudio(studio, body, prompt) {
       if (Buffer.byteLength(prompt) > 8192) throw new PreviewError(400, 'Shorten the editing instructions.');
       return { ...fields, source: 'live' };
     }
-    const name = typeof body.upload === 'string' ? /^(.{36})\.(?:mp4|mov)$/.exec(body.upload)?.[1] : '';
-    if (!uuid.test(name || '')) throw new PreviewError(400, 'Add a video to edit.');
+    if (!validVideoUpload(body.upload)) throw new PreviewError(400, 'Add a video to edit.');
     return { ...fields, source: 'upload', upload: body.upload };
   }
   throw new PreviewError(400, studio.name + ' isn’t available yet.');

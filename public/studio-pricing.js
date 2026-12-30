@@ -77,7 +77,7 @@ export const studioRates = {
   mvHigh: { '540p': 24, '720p': 24, '1080p': 29 },
   dramaads: { '720p': 30, '1080p': 40 },                 // Short Drama Ads template (estimate)
   shortplay: { '720p': 30, '1080p': 40 },                // Narrated Drama (estimate)
-  trending: { '540p': 12, '720p': 16, '1080p': 24 },     // One-click Trending Replicate
+  trending: { '540p': 12, '720p': 16, '1080p': 20 },     // One-click Trending Replicate
   edit: { '720p': 1, '1080p': 1, '2K': 1 },              // S3 Editing, uploaded video
 };
 const mvLipSyncRate = 4; // Extra credits per second.

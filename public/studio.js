@@ -3,8 +3,8 @@
 // wallet, shows a real credit estimate, and runs each generation through the same reserve →
 // dispatch → poll /api/jobs flow the workspace uses. Finished videos are stored in Supabase
 // Storage by the gateway and shown here; "My creations" lists every run the gateway has recorded.
-import { studioTools, studioToolOrder, isStudioVideoTool } from './studio-tools.js';
-import { videoCredits, studioVideoModel, videoDurations, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem, liveCredits, liveResolutions, maxLiveSeconds, minLiveSeconds } from './studio-pricing.js';
+import { studioTools, studioToolOrder, isStudioVideoTool, trendingPromptLimit } from './studio-tools.js';
+import { videoCredits, studioVideoModel, videoDurations, videoAspects, studioDurationLimits, studioReserveCredits, scriptSeconds, scriptProblem, trackProblem, liveCredits, liveResolutions, maxLiveSeconds, minLiveSeconds } from './studio-pricing.js';
 import { videoSeconds, videoProblem, maxVideoBytes } from './studio-video.js';
 import { prepareLive, joinLive, liveFullscreen } from './studio-live.js';
 import { audioSeconds } from './studio-audio.js';
@@ -40,7 +40,7 @@ const toolMeta = {
   dramaads: { verb: 'Generate drama ad', defaults: { prompt: '', duration: '15 seconds', resolution: '1080p', ratio: '16:9', bgm: true } },
   mv: { verb: 'Generate music video', defaults: { prompt: '', resolution: '1080p', ratio: '9:16', quality: 'Standard', lipSync: false, subtitle: false, language: '' } },
   shortplay: { verb: 'Generate drama', defaults: { title: '', script: '', resolution: '1080p', ratio: '9:16', style: '', language: 'English', speed: 'Normal', lipsync: true, subtitle: false } },
-  trending: { verb: 'Generate', defaults: { prompt: '', resolution: '1080p', ratio: '16:9' } },
+  trending: { verb: 'Generate', defaults: { prompt: '', resolution: '1080p', ratio: '16:9', consent: false } },
   ecom: { verb: 'Generate', defaults: { prompt: '', resolution: '1080p', ratio: '9:16' } },
 };
 const modes = studioToolOrder.map(id => ({ ...studioTools[id], ...toolMeta[id] }));
@@ -156,21 +156,25 @@ function renderEstimate() {
 // ---- image encoding ---------------------------------------------------------
 // Convert a chosen file to a compressed JPEG data URI the gateway accepts (<=1.4 MB each; the whole
 // request must stay under Vercel's 4.5 MB body limit, so several images are downscaled more).
-function encodeImage(file, maxDim) {
+function encodeImage(file, maxDim, { maxLength = 1_350_000, checkAspect = false } = {}) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
       let { width, height } = img;
+      if (checkAspect && Math.max(width, height) >= 4 * Math.min(width, height)) {
+        reject(Object.assign(new Error('Use reference images with an aspect ratio between 1:4 and 4:1.'), { status: 400 }));
+        return;
+      }
       const scale = Math.min(1, maxDim / Math.max(width, height));
       width = Math.max(1, Math.round(width * scale)); height = Math.max(1, Math.round(height * scale));
       const canvas = document.createElement('canvas');
       canvas.width = width; canvas.height = height;
       canvas.getContext('2d').drawImage(img, 0, 0, width, height);
       let quality = 0.85, data = canvas.toDataURL('image/jpeg', quality);
-      while (data.length > 1_350_000 && quality > 0.4) { quality -= 0.1; data = canvas.toDataURL('image/jpeg', quality); }
-      if (data.length > 1_350_000) reject(new Error('That image is too large. Try a smaller one.'));
+      while (data.length > maxLength && quality > 0.4) { quality -= 0.1; data = canvas.toDataURL('image/jpeg', quality); }
+      if (data.length > maxLength) reject(new Error('That image is too large. Try a smaller one.'));
       else resolve(data);
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That image could not be read.')); };
@@ -178,9 +182,9 @@ function encodeImage(file, maxDim) {
   });
 }
 
-async function encodeAll(list, maxDimOverride) {
+async function encodeAll(list, maxDimOverride, options) {
   const maxDim = maxDimOverride || (list.length > 1 ? 1024 : 1280);
-  return Promise.all(list.map(item => encodeImage(item.file, maxDim)));
+  return Promise.all(list.map(item => encodeImage(item.file, maxDim, options)));
 }
 
 // ---- audio encoding (Music Video) -------------------------------------------
@@ -248,6 +252,11 @@ function validate() {
     if (st.title.trim().length > 20) return 'The title must be 20 characters or fewer.';
     if (!st.script?.trim()) return 'Write the drama script first.';
     if (scriptProblem(st.script)) return scriptProblem(st.script);
+  } else if (selected === 'trending') {
+    if (!f.video?.[0]) return 'Add a source video.';
+    if (!imgs.length) return 'Add at least one reference image.';
+    if (st.prompt.length > trendingPromptLimit) return 'Use a prompt of up to ' + trendingPromptLimit + ' characters.';
+    if (!st.consent) return 'Confirm you have permission to use the footage and images.';
   } else if (selected === 'edit') {
     if (!isLiveEdit() && !f.video?.[0]) return 'Add a video to edit.';
     if (!st.prompt.trim() && !imgs.length) return 'Describe the edit or add a reference image.';
@@ -291,6 +300,12 @@ async function buildRequest() {
       ttsSpeed: narrationSpeed(st),
       lipsync: st.lipsync !== false, addSubtitle: st.subtitle === true };
   }
+  if (selected === 'trending') {
+    const { video: [source], reference } = files();
+    const maxLength = Math.min(1_350_000, Math.floor(4_000_000 / reference.length));
+    const images = await encodeAll(reference, undefined, { checkAspect: true, maxLength });
+    return { ...base, prompt: st.prompt, images, aspect, consent: st.consent, upload: await uploadVideo(source.file) };
+  }
   if (selected === 'edit') {
     const edit = { ...base, ...await editRequest() };
     return isLiveEdit() ? { ...edit, source: 'live' }
@@ -321,7 +336,7 @@ async function uploadVideo(file) {
     request.onerror = () => failed('The upload was interrupted. Try again.');
     request.send(file);
   });
-  $('outputHint').textContent = 'Editing… this can take a few minutes.';
+  $('outputHint').textContent = 'Preparing your video…';
   return upload;
 }
 // Some browsers leave the type of a MOV file empty.
@@ -355,7 +370,7 @@ async function generate() {
     const job = await settledJob(response.job);
     if (job.status === 'complete' && job.output?.video) {
       lastOutput = { ...job.output, mode: selected, model: mode().model, prompt: displayPrompt(st),
-        resolution: st.resolution, duration: st.duration, ratio: st.ratio, date: new Date().toISOString(), id: jobId };
+        resolution: st.resolution, duration: job.output.duration ?? st.duration, ratio: st.ratio, date: new Date().toISOString(), id: jobId };
       renderResult(lastOutput);
       toast('Video ready.');
     } else {
@@ -502,7 +517,7 @@ function renderTools() {
   document.querySelectorAll('.tool-card[data-mode]').forEach(el => el.onclick = () => selectMode(el.dataset.mode));
 }
 function field(label, key, inner, hint = '') { return '<div class="field"><label class="field-title" for="' + key + '">' + label + (hint ? '<small>' + hint + '</small>' : '') + '</label>' + inner + '</div>'; }
-function area(label, key, placeholder, hint = '') { return field(label, key, '<textarea class="textarea" id="' + key + '" data-field="' + key + '" placeholder="' + esc(placeholder) + '">' + esc(state()[key]) + '</textarea>', hint); }
+function area(label, key, placeholder, hint = '', maxLength) { return field(label, key, '<textarea class="textarea" id="' + key + '" data-field="' + key + '" placeholder="' + esc(placeholder) + '"' + (maxLength ? ' maxlength="' + maxLength + '"' : '') + '>' + esc(state()[key]) + '</textarea>', hint); }
 function input(label, key, placeholder) { return field(label, key, '<input type="text" id="' + key + '" data-field="' + key + '" placeholder="' + esc(placeholder) + '" value="' + esc(state()[key]) + '">'); }
 function dropdown(label, key, opts) { return field(label, key, '<select id="' + key + '" data-field="' + key + '">' + opts.map(o => '<option' + (state()[key] === o ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>'); }
 function segments(label, key, opts) { return '<div class="field"><div class="field-title">' + label + '</div><div class="segmented" role="group" aria-label="' + label + '">' + opts.map(o => '<button type="button" data-segment="' + key + '" data-value="' + esc(o) + '" class="' + (state()[key] === o ? 'on' : '') + '" aria-pressed="' + (state()[key] === o) + '">' + esc(o) + '</button>').join('') + '</div></div>'; }
@@ -530,7 +545,7 @@ function audioUpload(label, key, description, hint = '') {
     (item ? '<div class="file-chip audio-chip"><span class="audio-mark">♪</span><span title="' + esc(item.name) + '">' + esc(item.name) + (item.seconds ? ' · ' + item.seconds + 's' : '') +
       '</span><button type="button" aria-label="Remove" data-remove-audio="' + key + '">×</button></div>' : ''), hint);
 }
-// A source-video picker (Video Edit).
+// A source-video picker for Video Edit and Trending Replicate.
 function videoUpload(label, key, description, hint = '') {
   const item = (files()[key] || [])[0];
   return field(label, key, '<label class="upload" data-video="' + key + '"><input id="' + key + '" type="file" accept="video/mp4,video/quicktime,.mp4,.mov"><span class="upload-body"><span class="upload-icon">＋</span><span class="upload-text"><strong>' + esc(description) +
@@ -603,10 +618,13 @@ function renderForm() {
       input('Visual style', 'style', 'e.g. cinematic, soft lighting') +
       check('lipsync', 'Lip-sync characters') + check('subtitle', 'Add subtitles');
   } else if (selected === 'trending') {
-    h = upload('Images', 'reference', 'image/png,image/jpeg', 'Upload 1–7 images', true) +
-      '<p class="helper">Trending Replicate reshoots a reference video with your images. It needs a source-video upload (up to 180s) through a dedicated pipeline we’re finishing — coming to Creative Studio soon.</p>' +
-      area('Prompt', 'prompt', 'Describe how to adapt the trending video.', 'Optional') +
-      solutionSelects(['16:9', '9:16', '1:1']);
+    const { min, max } = studioDurationLimits.trending;
+    h = videoUpload('Source video', 'video', 'Upload the video you want to adapt', `MP4 or MOV, ${min}–${max} seconds`) +
+      upload('Reference images', 'reference', 'image/png,image/jpeg,image/webp', 'Upload 1–7 product or character images', true) +
+      area('Prompt', 'prompt', 'Describe what you want to change.', 'Optional', trendingPromptLimit) +
+      solutionSelects(videoAspects) +
+      '<p class="helper">Source audio is removed.</p>' +
+      check('consent', 'I have permission to use this footage and these images.');
   } else if (selected === 'ecom') {
     h = '<p class="helper">E-commerce One-Click builds a product video from a store link. Vidu doesn’t offer a public link-import API yet, so this one isn’t self-serve in Creative Studio — coming soon.</p>' +
       area('Product link or brief', 'prompt', 'Paste your product link or describe the product.', 'Optional') +
@@ -680,10 +698,13 @@ async function setVideo(key, incoming) {
   if (!['video/mp4', 'video/quicktime'].includes(videoType(file))) { toast('Choose an MP4 or MOV video.'); return; }
   if (file.size > maxVideoBytes) { toast('Use a video of 200 MB or less.'); return; }
   try {
-    const seconds = await videoSeconds(async (start, end) => new Uint8Array(await file.slice(start, end).arrayBuffer()), file.size);
-    const problem = videoProblem(seconds);
+    const inputMode = selected;
+    const target = files();
+    const seconds = await videoSeconds(async (start, end) => new Uint8Array(await file.slice(start, end).arrayBuffer()), file.size, { roundUp: false });
+    const problem = videoProblem(seconds, inputMode);
+    if (selected !== inputMode || target !== files()) return;
     if (problem) { toast(problem); return; }
-    files()[key] = [{ name: file.name, file, seconds }];
+    target[key] = [{ name: file.name, file, seconds: Math.ceil(seconds) }];
     renderForm();
   } catch { toast('That video could not be read.'); }
 }
@@ -692,7 +713,7 @@ function setFiles(key, incoming, multi) {
   const cap = multi ? (toolById(selected).maxImages || 7) : 1;
   const list = [];
   Array.from(incoming).slice(0, cap).forEach(f => { if (/^image\/(png|jpeg|jpg|webp)$/.test(f.type)) list.push({ name: f.name, type: f.type, file: f, url: URL.createObjectURL(f) }); });
-  if (!list.length) { toast('Choose a PNG or JPEG image.'); return; }
+  if (!list.length) { toast(selected === 'trending' ? 'Choose a PNG, JPEG, or WebP image.' : 'Choose a PNG or JPEG image.'); return; }
   (files()[key] || []).forEach(f => URL.revokeObjectURL(f.url));
   files()[key] = list;
   renderForm();
@@ -715,7 +736,7 @@ function renderPreview() {
 }
 function renderResult(out) {
   renderPreviewMeta();
-  $('outputHint').textContent = out.file ? 'Download your recording now. It isn’t saved in My creations.' : out.expires ? 'Ready — this link expires in 24 hours, so download it.' : 'Your video is ready.';
+  $('outputHint').textContent = out.file ? 'Download your recording now. It isn’t saved in My creations.' : out.expires ? 'This link expires. Download your video now.' : 'Your video is ready.';
   $('previewStage').innerHTML = '<video controls playsinline ' + (out.cover ? 'poster="' + esc(out.cover) + '"' : '') + ' src="' + esc(out.video) + '"></video>';
   const dl = $('downloadVideo'); dl.hidden = false; dl.onclick = () => {
     if (!out.file) { window.open(out.video, '_blank', 'noopener'); return; }
@@ -785,11 +806,12 @@ function openReview() {
   const err = validate();
   if (err) { toast(err); return; }
   const st = state(), cost = estimate();
+  const sourceVideo = files().video?.[0];
   const detail = [
     ['Creative tool', mode().model],
-    ['Source', selected === 'video' || selected === 'edit' ? st.source : selected === 'avatar' ? st.speech : 'Reference media'],
+    ['Source', selected === 'trending' ? sourceVideo.name : selected === 'video' || selected === 'edit' ? st.source : selected === 'avatar' ? st.speech : 'Reference media'],
     ['Editing type', st.effect],
-    ['Resolution', st.resolution], ['Duration', selected === 'edit' && !isLiveEdit() ? clockTime(files().video[0].seconds) : st.duration],
+    ['Resolution', st.resolution], ['Duration', sourceVideo && !isLiveEdit() ? clockTime(sourceVideo.seconds) : st.duration],
     ['Length', isLiveEdit() && 'Until you end it, up to 1 hour'], ['Price', isLiveEdit() && 'About ' + (cost / maxLiveSeconds * 60).toFixed(0) + ' credits a minute'],
     ['Aspect ratio', st.ratio], ['Sound', selected !== 'edit' && ((selected === 'avatar' || st.audio) ? 'On' : 'Off')],
     ['Credit hold', isLiveEdit() ? Math.min(cost, Math.floor(wallet?.available ?? cost)).toLocaleString() + ' credits' : 'Up to ' + cost.toLocaleString() + ' credits'],

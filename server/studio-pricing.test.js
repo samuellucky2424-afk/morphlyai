@@ -75,6 +75,14 @@ test('Music Video holds include lip-sync and the High pipeline', async () => {
   assert.equal(studioReserveCredits('dramaads', '540p', 10), null);
 });
 
+test('Trending Replicate reserves at the shared video billing rate for each resolution', async () => {
+  const { studioReserveCredits } = await import('../public/studio-pricing.js');
+  for (const [resolution, rate] of [['540p', 12], ['720p', 16], ['1080p', 20]]) {
+    assert.equal(studioReserveCredits('trending', resolution, 25), videoCreditsFromVidu(rate * 25));
+    assert.equal(studioReserveCredits('trending', resolution, 25, { creditPrice: 2800 }), videoCreditsFromVidu(rate * 25, 2800));
+  }
+});
+
 test('videos keep their naira price when the credit price changes', () => {
   assert.equal(videoCredits('viduq4-preview', '1080p', 5, 1400), 80);
   assert.equal(videoCredits('viduq4-preview', '1080p', 5, 2800), 40);

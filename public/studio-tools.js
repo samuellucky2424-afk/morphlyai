@@ -12,8 +12,7 @@
 //               (one-click narrated drama / explain-comic).
 //   avatar    — a talking character from one portrait + a script (reference2video, audio on).
 //   mv        — a music video from images + an audio track (one-click AI-MV).
-//   trending  — re-create a trending video with your product/characters (trending replicate);
-//               needs a source-video upload, so it is gated until that pipeline ships.
+//   trending  — adapt an uploaded source video using product and character images.
 //   edit      — transform an uploaded video (S3 Editing, offline) or a live camera (S3 Editing, real
 //               time; see public/studio-live.js), with up to two reference images.
 //   ecom      — paste a marketplace product link; there is no public API for the link scrape, so
@@ -22,6 +21,8 @@
 export const studioToolOrder = Object.freeze([
   'video', 'ads', 'dramaads', 'drama', 'shortplay', 'avatar', 'mv', 'trending', 'edit', 'ecom',
 ]);
+
+export const trendingPromptLimit = 2000;
 
 export const studioTools = Object.freeze({
   video: {
@@ -61,8 +62,8 @@ export const studioTools = Object.freeze({
   },
   trending: {
     id: 'trending', name: 'Trending Replicate', model: 'Morphly Trending', sub: 'Your own take', icon: 'trending', api: 'trending',
-    title: 'A familiar idea. Your own take', description: 'Re-create a trending video with your product or characters.',
-    wired: false, maxImages: 7, resolutions: ['540p', '720p', '1080p'],
+    title: 'Make a trend your own', description: 'Adapt a video with your own product or characters.',
+    wired: true, maxImages: 7, resolutions: ['540p', '720p', '1080p'],
   },
   edit: {
     id: 'edit', name: 'Video Edit', model: 'Morphly Edit', sub: 'Transform footage', icon: 'edit', api: 'edit',

@@ -153,13 +153,14 @@ test('submitNarrated posts to the v1 explain-comic endpoint and maps assets to i
   await assert.rejects(() => vidu.submitNarrated({ scriptName: 'T', scriptContent: '' }), /script is required/);
 });
 
-test('submitTrending requires a source video and one to seven images', async () => {
+test('submitTrending sends the source and references with source audio removed', async () => {
   const { transport, calls } = stubTransport({ body: { task_id: 'tr_task_01' } });
   const vidu = createVidu({ key: 'k', transport });
-  const id = await vidu.submitTrending({ video: 'https://v/clip.mp4', images: ['data:image/png;base64,iVB'], aspect: '16:9', resolution: '720p' });
+  const id = await vidu.submitTrending({ video: 'https://v/clip.mp4', images: ['data:image/png;base64,iVB'], aspect: '3:4', resolution: '720p', removeAudio: false });
   assert.equal(id, 'tr_task_01');
   assert.equal(calls[0].url, 'https://api.vidu.com/ent/v2/trending-replicate');
-  assert.equal(calls[0].body.video_url, 'https://v/clip.mp4');
+  assert.deepEqual(calls[0].body, { video_url: 'https://v/clip.mp4', images: ['data:image/png;base64,iVB'],
+    aspect_ratio: '3:4', resolution: '720p', remove_audio: true });
   await assert.rejects(() => vidu.submitTrending({ video: '', images: ['data:image/png;base64,x'] }), /source video is required/);
 });
 

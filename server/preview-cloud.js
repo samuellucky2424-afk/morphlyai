@@ -824,8 +824,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       lipsync: run.lipsync, addSubtitle: run.addSubtitle,
     });
     if (run.mode === 'trending') return vidu.submitTrending({
-      video: run.video, images: run.images, prompt: run.prompt, aspect: run.aspect,
-      resolution: run.resolution, removeAudio: run.removeAudio,
+      video: run.video, images: run.images, prompt: run.trendingPrompt, aspect: run.aspect,
+      resolution: run.resolution,
     });
     if (run.mode === 'edit') return vidu.submitEdit({
       video: run.video, images: run.images, prompt: run.prompt, resolution: run.resolution, requestId: id,
@@ -860,10 +860,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
   }
 
-  // Source videos are private to the edit that uses them. A failed removal is retried by uploadLink.
+  // Source videos are private to the run that uses them. A failed removal is retried by uploadLink.
   async function discardUpload(owner, name) {
     if (!name) return;
-    // A repeated request must not remove a video that a running edit still needs.
+    // A repeated request must not remove a video that a run still needs.
     const used = await database(sql => sql`
       select 1 from morphly_workspace.runs where owner_id = ${owner} and dispatch_input->>'upload' = ${name}
         and status in ('dispatching','submitted','unknown') limit 1
@@ -888,13 +888,13 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (!video) throw new PreviewError(400, 'The video didn’t upload. Try again.');
     const size = await studioStore.readSize(video);
     const seconds = size > maxVideoBytes ? null
-      : await videoSeconds((start, end) => studioStore.readRange(video, start, end), size);
-    const problem = size > maxVideoBytes ? 'Use a video of 200 MB or less.' : videoProblem(seconds);
+      : await videoSeconds((start, end) => studioStore.readRange(video, start, end), size, { roundUp: false });
+    const problem = size > maxVideoBytes ? 'Use a video of 200 MB or less.' : videoProblem(seconds, run.mode);
     if (problem) {
       await discardUpload(owner, run.upload);
       throw new PreviewError(400, problem);
     }
-    return { video, videoSeconds: seconds };
+    return { video, videoSeconds: Math.ceil(seconds) };
   }
 
   // Live camera edits. The browser sends its camera to Vidu and plays back the edited picture; Morphly
@@ -1038,7 +1038,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       console.warn('Morphly studio hold too low: ' + row.mode + ' ' + row.dispatch_input?.resolution +
         ' cost ' + credits + ' credits but held ' + reserved);
     }
-    // Vidu's URLs expire in 24 hours, so copy the video (and its cover) into Supabase Storage.
+    // Vidu's URLs expire, so copy the video (and its cover) into Supabase Storage.
     // If the copy fails, fall back to the Vidu URL so the user still receives what they paid for.
     let output;
     // settle_run clears dispatch_input, so keep what "My creations" shows.
@@ -1079,8 +1079,9 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (poll) {
         // Ask Vidu before giving up: the video may have finished while the page was closed.
         const outcome = session ? await reconcileLive(row, cancel || age > (row.dispatch_input.duration + 120) * 1000) : await reconcileVideo(row);
-        // An edit can cover several minutes of video, so it gets longer.
-        if (age > (outcome === 'unreachable' || session ? videoLinkLife : row.mode === 'edit' ? 7_200_000 : 1_200_000)) {
+        // Uploaded video edits and replications can cover several minutes of footage.
+        const renderTimeout = ['edit', 'trending'].includes(row.mode) ? 7_200_000 : 1_200_000;
+        if (age > (outcome === 'unreachable' || session ? videoLinkLife : renderTimeout)) {
           // This has no effect once the run is settled.
           await settle(row.id, 'failed', 0, { code: 'gateway-timeout', error: 'The video took too long. Your reserved credits were returned.' });
         }

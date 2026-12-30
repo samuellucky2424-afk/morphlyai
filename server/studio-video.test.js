@@ -40,10 +40,10 @@ function header(type, seconds) {
   body.writeUInt32BE(seconds * 1000, 16);
   return box(type, body);
 }
-const measure = (file, reads = []) => videoSeconds(async (start, end) => {
+const measure = (file, reads = [], options) => videoSeconds(async (start, end) => {
   reads.push(end - start);
   return new Uint8Array(file.subarray(start, end));
-}, file.length);
+}, file.length, options);
 
 test('a video is measured without reading its picture data', async () => {
   const data = box('mdat', Buffer.alloc(500_000));
@@ -52,6 +52,15 @@ test('a video is measured without reading its picture data', async () => {
   assert.equal(await measure(Buffer.concat([box('ftyp', Buffer.from('isom')), data, moov]), reads), 13);
   assert.ok(reads.reduce((sum, size) => sum + size, 0) < 300);
   assert.equal(await measure(Buffer.concat([box('ftyp', Buffer.from('qt  ')), moov, data])), 13);
+});
+
+test('Trending Replicate checks the actual duration before rounding for the hold', async () => {
+  for (const duration of [4.9, 5, 180, 180.1]) {
+    const file = Buffer.concat([box('ftyp', Buffer.from('isom')), box('moov', header('mvhd', duration))]);
+    const measured = await measure(file, [], { roundUp: false });
+    assert.equal(measured, duration);
+    assert.equal(Boolean(videoProblem(measured, 'trending')), duration < 5 || duration > 180);
+  }
 });
 
 test('the longest track sets the length, and unreadable files are refused', async () => {

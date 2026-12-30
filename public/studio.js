@@ -8,6 +8,7 @@ import { videoCredits, studioVideoModel, videoDurations, videoAspects, studioDur
 import { videoSeconds, videoProblem, maxVideoBytes } from './studio-video.js';
 import { prepareLive, joinLive, liveFullscreen } from './studio-live.js';
 import { audioSeconds } from './studio-audio.js';
+import { retryStudioRequest, isStudioRetryable, studioImageLimit } from './studio-requests.js';
 
 // Short Drama Ads accepts these exact durations (seconds); the gateway validates the same set.
 const dramaAdsDurations = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 25, 30];
@@ -68,8 +69,12 @@ async function api(path, body) {
   if (/^(jobs|live|studio\/)/.test(path) && account?.id) options.headers['X-Morphly-Workspace'] = account.id;
   if (body) { options.method = 'POST'; options.headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body); }
   const response = await fetch('/api/' + path, options);
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(result.error || 'Request failed.'), { status: response.status });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = result?.error || (response.status === 413 ? 'These files are too large together. Try smaller images or fewer files.' : 'Request failed.');
+    throw Object.assign(new Error(message), { status: response.status });
+  }
+  if (!result) throw Object.assign(new Error('Studio did not receive a valid response.'), { status: 502 });
   if (result.live !== undefined) live = result.live;
   if (result.model?.video) {
     serverTools = result.model.video.tools || serverTools;
@@ -154,37 +159,44 @@ function renderEstimate() {
 }
 
 // ---- image encoding ---------------------------------------------------------
-// Convert a chosen file to a compressed JPEG data URI the gateway accepts (<=1.4 MB each; the whole
-// request must stay under Vercel's 4.5 MB body limit, so several images are downscaled more).
-function encodeImage(file, maxDim, { maxLength = 1_350_000, checkAspect = false } = {}) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
+// Convert the selected references to JPEG within the shared request budget.
+async function encodeImage(file, maxDim, { maxLength, checkAspect = false }) {
+  const invalid = message => Object.assign(new Error(message), { status: 400 });
+  const url = URL.createObjectURL(file);
+  try {
     const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      let { width, height } = img;
-      if (checkAspect && Math.max(width, height) >= 4 * Math.min(width, height)) {
-        reject(Object.assign(new Error('Use reference images with an aspect ratio between 1:4 and 4:1.'), { status: 400 }));
-        return;
-      }
-      const scale = Math.min(1, maxDim / Math.max(width, height));
-      width = Math.max(1, Math.round(width * scale)); height = Math.max(1, Math.round(height * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = width; canvas.height = height;
-      canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-      let quality = 0.85, data = canvas.toDataURL('image/jpeg', quality);
-      while (data.length > maxLength && quality > 0.4) { quality -= 0.1; data = canvas.toDataURL('image/jpeg', quality); }
-      if (data.length > maxLength) reject(new Error('That image is too large. Try a smaller one.'));
-      else resolve(data);
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That image could not be read.')); };
     img.src = url;
-  });
+    await img.decode();
+    const { naturalWidth: width, naturalHeight: height } = img;
+    if (checkAspect && Math.max(width, height) >= 4 * Math.min(width, height)) {
+      throw invalid('Use reference images with an aspect ratio between 1:4 and 4:1.');
+    }
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.85, 0.75, 0.65, 0.55, 0.45, 0.35]) {
+      const data = canvas.toDataURL('image/jpeg', quality);
+      if (data.startsWith('data:image/jpeg;base64,') && data.length <= maxLength) return data;
+    }
+    throw invalid('These images are too large together. Try smaller images or fewer files.');
+  } catch (error) {
+    if (error.status === 400) throw error;
+    throw invalid('A reference image couldn’t be read. Re-export it as JPEG or PNG and try again.');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
-async function encodeAll(list, maxDimOverride, options) {
+async function encodeAll(list, maxDimOverride, { reservedBytes = 0, checkAspect = false } = {}) {
   const maxDim = maxDimOverride || (list.length > 1 ? 1024 : 1280);
-  return Promise.all(list.map(item => encodeImage(item.file, maxDim, options)));
+  const maxLength = studioImageLimit(list.length, reservedBytes);
+  if (maxLength <= 0) throw Object.assign(new Error('The attached files are too large together.'), { status: 413 });
+  // Decode one reference at a time so large phone photos don't compete for memory.
+  const images = [];
+  for (const item of list) images.push(await encodeImage(item.file, maxDim, { maxLength, checkAspect }));
+  return images;
 }
 
 // ---- audio encoding (Music Video) -------------------------------------------
@@ -286,14 +298,14 @@ async function buildRequest() {
   }
   if (selected === 'mv') {
     const track = files().track[0];
-    return { ...base, prompt: st.prompt.slice(0, 3000), images: await encodeAll(files().reference, 768), track: track.dataUri, aspect,
+    return { ...base, prompt: st.prompt.slice(0, 3000), images: await encodeAll(files().reference, 768, { reservedBytes: track.dataUri.length }), track: track.dataUri, aspect,
       mvQuality: st.quality === 'High' ? 'high' : 'standard', lipSync: st.lipSync === true, addSubtitle: st.subtitle === true };
   }
   if (selected === 'shortplay') {
     const refs = files().reference || [];
-    const assets = refs.length
-      ? await Promise.all(refs.map(async (r, i) => ({ id: 'c' + (i + 1), type: 'character', name: 'Character ' + (i + 1), image: (await encodeAll([r], 896))[0] })))
-      : undefined;
+    const assets = refs.length ? (await encodeAll(refs, 896, { reservedBytes: 120_000 })).map((image, i) => ({
+      id: 'c' + (i + 1), type: 'character', name: 'Character ' + (i + 1), image,
+    })) : undefined;
     return { ...base, scriptName: st.title.trim().slice(0, 20), scriptContent: st.script, aspect,
       ...(assets ? { assets } : {}), ...(st.style?.trim() ? { style: st.style.trim().slice(0, 30) } : {}),
       language: st.language === 'Chinese' ? 'zh' : 'en',
@@ -302,8 +314,7 @@ async function buildRequest() {
   }
   if (selected === 'trending') {
     const { video: [source], reference } = files();
-    const maxLength = Math.min(1_350_000, Math.floor(4_000_000 / reference.length));
-    const images = await encodeAll(reference, undefined, { checkAspect: true, maxLength });
+    const images = await encodeAll(reference, undefined, { checkAspect: true });
     return { ...base, prompt: st.prompt, images, aspect, consent: st.consent, upload: await uploadVideo(source.file) };
   }
   if (selected === 'edit') {
@@ -357,17 +368,25 @@ async function generate() {
   closeReview();
   if (isLiveEdit()) return goLive();
   busy = true; lastOutput = null;
-  let jobId = null;
+  let request, jobId = null, statusNotice;
   renderForm();
-  $('outputHint').textContent = 'Generating… this can take a minute or two.';
+  const generating = 'Generating… this can take a minute or two.';
+  $('outputHint').textContent = generating;
   $('previewStage').innerHTML = '<div class="empty-preview"><div class="film-icon generating"><b>◴</b></div><strong>Generating…</strong><p>Hold tight — your video is being created.</p></div>';
   try {
     const st = state();
-    const request = await buildRequest();
-    const response = await api('jobs', request);
-    jobId = following = response.job.id;
+    request = await buildRequest();
+    const submitted = await retryStudioRequest(() => studioJob('jobs', request), {
+      // Reuse the same request ID. Uploaded sources can already have been cleaned up by the first request.
+      delays: request.upload ? [] : [1500, 4000],
+      onRetry: () => { $('outputHint').textContent = 'Reconnecting to confirm your request…'; },
+    });
+    jobId = following = submitted.id;
+    $('outputHint').textContent = generating;
     loadCreations();
-    const job = await settledJob(response.job);
+    const job = await settledJob(submitted, retrying => {
+      $('outputHint').textContent = retrying ? 'Reconnecting to check your video…' : generating;
+    });
     if (job.status === 'complete' && job.output?.video) {
       lastOutput = { ...job.output, mode: selected, model: mode().model, prompt: displayPrompt(st),
         resolution: st.resolution, duration: job.output.duration ?? st.duration, ratio: st.ratio, date: new Date().toISOString(), id: jobId };
@@ -381,14 +400,19 @@ async function generate() {
       renderPreview();
     }
   } catch (error) {
-    toast(error.status && error.status < 500 ? error.message
-      : error.status && !jobId ? 'Morphly couldn’t start this video. Try again shortly.'
-      : 'Connection interrupted. Check “My creations” shortly.');
+    if (request && isStudioRetryable(error)) {
+      statusNotice = jobId ? 'Your video was submitted. Check My creations to see its status.'
+        : 'Studio couldn’t confirm your request. Check My creations before generating again.';
+      toast(statusNotice);
+    } else {
+      toast(error.status && error.status < 500 ? error.message : 'Studio couldn’t prepare your files. Try again.');
+    }
     renderPreview();
   } finally {
     busy = false;
     if (following === jobId) following = null;
     renderForm();
+    if (statusNotice) $('outputHint').textContent = statusNotice;
     loadCreations();
   }
 }
@@ -485,17 +509,21 @@ function validateLiveEdit() {
   return '';
 }
 
-// Poll until the run ends. A dropped connection or slow reply does not stop the video, so retry a few times.
-async function settledJob(job) {
-  let misses = 0;
+async function studioJob(path, body) {
+  const { job } = await api(path, body);
+  if (!job?.id || !job.status) throw Object.assign(new Error('Studio did not receive a job status.'), { status: 502 });
+  return job;
+}
+
+// A slow connection does not stop a submitted video. Reconnect to the same job.
+async function settledJob(job, onConnectionState) {
   while (job.status === 'pending' || job.status === 'review') {
-    await new Promise(r => setTimeout(r, 2500));
-    try {
-      job = (await api('jobs/' + job.id)).job;
-      misses = 0;
-    } catch (error) {
-      if ((error.status && error.status < 500) || ++misses > 5) throw error;
-    }
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    job = await retryStudioRequest(() => studioJob('jobs/' + job.id), {
+      delays: [2500, 5000, 10000, 20000, 30000, 30000],
+      onRetry: () => onConnectionState?.(true),
+    });
+    onConnectionState?.(false);
   }
   return job;
 }
@@ -757,7 +785,10 @@ function renderResult(out) {
 // ---- my creations -----------------------------------------------------------
 async function loadCreations() {
   if (!account) return;
-  try { creations = (await api('studio/creations')).creations; creationsFailed = false; } catch { creationsFailed = true; }
+  try {
+    creations = (await retryStudioRequest(() => api('studio/creations'), { delays: [1000, 2500] })).creations;
+    creationsFailed = false;
+  } catch { creationsFailed = true; }
   renderNav();
   if (currentPage === 'creations') renderDrafts();
   // Pick up a video that was still generating when the page was closed or reloaded.

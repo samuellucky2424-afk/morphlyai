@@ -619,10 +619,13 @@ function renderForm() {
       check('lipsync', 'Lip-sync characters') + check('subtitle', 'Add subtitles');
   } else if (selected === 'trending') {
     const { min, max } = studioDurationLimits.trending;
+    const hasSource = Boolean(files().video?.length);
     h = videoUpload('Source video', 'video', 'Upload the video you want to adapt', `MP4 or MOV, ${min}–${max} seconds`) +
+      (hasSource ? '' : '<p class="helper">Add a source video to enable reference images and the prompt.</p>') +
+      '<fieldset class="replica-customization" aria-label="Reference images and prompt"' + (hasSource ? '' : ' disabled') + '>' +
       upload('Reference images', 'reference', 'image/png,image/jpeg,image/webp', 'Upload 1–7 product or character images', true) +
       area('Prompt', 'prompt', 'Describe what you want to change.', 'Optional', trendingPromptLimit) +
-      solutionSelects(videoAspects) +
+      '</fieldset>' + solutionSelects(videoAspects) +
       '<p class="helper">Source audio is removed.</p>' +
       check('consent', 'I have permission to use this footage and these images.');
   } else if (selected === 'ecom') {
@@ -657,10 +660,16 @@ function bindFields() {
   });
   document.querySelectorAll('.upload[data-upload]').forEach(box => {
     const key = box.dataset.upload; const inputEl = box.querySelector('input');
-    inputEl.onchange = () => setFiles(key, inputEl.files, inputEl.multiple);
-    box.addEventListener('dragover', e => { e.preventDefault(); box.classList.add('drag'); });
+    const set = incoming => {
+      if (!inputEl.matches(':disabled')) setFiles(key, incoming, inputEl.multiple);
+    };
+    inputEl.onchange = () => set(inputEl.files);
+    box.addEventListener('dragover', e => {
+      e.preventDefault();
+      if (!inputEl.matches(':disabled')) box.classList.add('drag');
+    });
     box.addEventListener('dragleave', () => box.classList.remove('drag'));
-    box.addEventListener('drop', e => { e.preventDefault(); box.classList.remove('drag'); setFiles(key, e.dataTransfer.files, inputEl.multiple); });
+    box.addEventListener('drop', e => { e.preventDefault(); box.classList.remove('drag'); set(e.dataTransfer.files); });
   });
   document.querySelectorAll('[data-remove]').forEach(btn => btn.onclick = () => {
     const list = files()[btn.dataset.remove]; const removed = list.splice(Number(btn.dataset.index), 1)[0];

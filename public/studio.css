@@ -57,3 +57,7 @@ body::before { display: none !important; }
   bottom: max(12px, env(safe-area-inset-bottom));
   left: max(12px, env(safe-area-inset-left));
 }
+
+.replica-customization { margin: 0; padding: 0; min-width: 0; border: 0; }
+.replica-customization:disabled .upload { opacity: .6; cursor: not-allowed; }
+.replica-customization:disabled .upload:hover { border-color: #beb9ae; }

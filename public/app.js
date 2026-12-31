@@ -869,7 +869,7 @@ function applyWallet(data) {
   walletState = data;
   const adjustment = el('wallet-referral-adjustment');
   adjustment.hidden = !data.owed;
-  adjustment.textContent = data.owed ? number.format(data.owed) + ' credits from reversed referral rewards will be deducted from future credits.' : '';
+  adjustment.textContent = data.owed ? number.format(data.owed) + ' credits owed will be deducted from future credits.' : '';
   el('sidebar-balance').textContent = number.format(data.available) + ' credits';
   el('wallet-fill').style.width = Math.min(100, data.available / 80) + '%';
   const totals = el('wallet-totals');

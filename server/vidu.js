@@ -64,7 +64,9 @@ export function viduVideo(result) {
 
 // Credits Vidu reports for a task (used to charge 2x), or null when not yet reported.
 export function viduCredits(result) {
-  const credits = Number(result?.credits);
+  const raw = result?.credits;
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return null;
+  const credits = Number(raw);
   return Number.isFinite(credits) && credits >= 0 ? credits : null;
 }
 

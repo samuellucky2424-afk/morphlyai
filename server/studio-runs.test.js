@@ -3,14 +3,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createPreviewCloud } from './preview-cloud.js';
 import { createPreviewHandler } from './preview-http.js';
-import { studioReserveCredits, videoCreditsFromVidu } from '../public/studio-pricing.js';
+import { studioReserveCredits, studioDirectCharge, studioDirectTariff } from '../public/studio-pricing.js';
 
 const origin = 'https://morphly-preview.example.test';
 const cookie = '__Host-morphly-preview=' + 'a'.repeat(64);
 const account = { id: randomUUID(), email: 'member@example.test' };
 const hours = count => new Date(Date.now() - count * 3_600_000);
 
-function studio({ rows = [], history = [], run, state = 'success', copy = true, session, sourceFile }) {
+function studio({ rows = [], history = [], run, state = 'success', copy = true, session, sourceFile, actualCredits = 10, balance = 1000 }) {
   const env = {
     MORPHLY_ORIGIN: origin, MORPHLY_LIVE: '1', MORPHLY_TEXT_PROVIDER: 'runpod', MORPHLY_ACTIVATION_CREDITS: '24',
     SUPABASE_URL: 'https://morphly-test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'fixture', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
@@ -41,12 +41,13 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
           playbackReported = true;
           return [{ id: run.id }];
         }
-        if (text.includes("dispatch_input->>'live' = 'true'")) return [run];
+        if (text.includes("dispatch_input->>'live' = 'true'")) return session ? [run] : [];
+        if (text.includes('with candidates as')) return !session && run ? [run] : [];
         if (text.includes('from morphly_workspace.run_history h join morphly_workspace.conversations c')) {
           return text.includes("r.provider <> 'vidu'") ? history.filter(row => row.provider !== 'vidu') : history;
         }
         if (text.includes("provider = 'vidu'")) return rows;
-        if (text.includes('settle_run')) {
+        if (text.includes('settle_run') || text.includes('settle_studio_direct')) {
           // Like the database, only the first settlement counts.
           if (!settled.length) settled.push({ status: values[1], credits: values[2], result: values[3] });
           return [{ applied: settled.length === 1 }];
@@ -54,10 +55,10 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
         if (text.includes('set preview_polled_at')) return [{ id: run.id }];
         if (sourceFile) {
           if (text.includes('count(*) filter')) return [{ open: 0, gpu: 0 }];
-          if (text.includes('select greatest(available - referral_debit, 0) as available') && !text.includes(' as owed')) return [{ available: 1000 }];
+          if (text.includes('select greatest(available - referral_debit, 0) as available') && !text.includes(' as owed')) return [{ available: balance }];
           if (text.includes('select mode from morphly_workspace.conversations')) return [{ mode: 'trending' }];
-          if (text.includes('reserve_run')) {
-            run = { ...submitted(new Date()), status: 'reserved', mode: values[4], reserved: values[8] };
+          if (text.includes('insert into morphly_workspace.runs')) {
+            run = { ...submitted(new Date()), status: 'reserved', mode: values[4], reserved: 0, tariff_version: values[6] };
             return [{ id: run.id }];
           }
           if (text.includes("set status = 'dispatching'")) {
@@ -69,7 +70,7 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
         if (text.includes('from morphly_workspace.runs where owner_id = ? and environment = ? and id = ?')) {
           return [settled[0] ? { ...run, status: settled[0].status, result: settled[0].result, charged: settled[0].credits } : run];
         }
-        if (text.includes(' as owed')) return [{ available: 0, owed: 0, reserved: 0, spent: 0 }];
+        if (text.includes(' as owed')) return [{ available: balance - (settled[0]?.credits ?? 0), owed: 0, reserved: 0, spent: settled[0]?.credits ?? 0 }];
         return [];
       };
       sql.json = value => value;
@@ -100,7 +101,7 @@ function studio({ rows = [], history = [], run, state = 'success', copy = true, 
       if (pathname.includes('/storage/')) return Response.json({});
       if (pathname.startsWith('/live/v1/lives/')) return Response.json({ live: session });
       if (hostname === 'cdn.example.test') return new Response('video', { status: copy ? 200 : 403 });
-      return Response.json({ state, credits: 10, creations: [{ url: 'https://cdn.example.test/v.mp4' }] });
+      return Response.json({ state, credits: actualCredits, creations: [{ url: 'https://cdn.example.test/v.mp4' }] });
     },
   });
   const handle = createPreviewHandler({ env, cloud });
@@ -167,10 +168,10 @@ function sourceClip(duration) {
   return file;
 }
 
-test('Trending Replicate submits a signed source and settles through the standard Studio billing flow', async () => {
+test('Trending Replicate checks the quote and debits actual usage without a hold', async () => {
   const images = ['data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40)];
-  for (const [state, status, charge] of [['success', 'complete', videoCreditsFromVidu(10)], ['failed', 'failed', 0]]) {
-    const { get, post, settled, queries, providerRequests, removedUploads } = studio({ sourceFile: sourceClip(5.1), state });
+  for (const [state, status, charge] of [['success', 'complete', studioDirectCharge(150)], ['failed', 'failed', 0]]) {
+    const { get, post, settled, queries, providerRequests, removedUploads } = studio({ sourceFile: sourceClip(5.1), state, actualCredits: 150 });
     const signed = await post('/api/studio/upload', { type: 'video/mp4' });
     assert.equal(signed.status, 201);
     const { upload } = await signed.json();
@@ -178,16 +179,19 @@ test('Trending Replicate submits a signed source and settles through the standar
     const added = await post('/api/jobs', { requestId: randomUUID(), threadId: randomUUID(), mode: 'trending',
       upload, images, resolution: '720p', aspect: '9:16', consent: true, maxCredits, videoSeconds: 1 });
     assert.equal(added.status, 202);
-    const { job } = await added.json();
-    assert.equal(job.reserved, maxCredits);
+    const { job, wallet } = await added.json();
+    assert.deepEqual([job.reserved, wallet.available, wallet.reserved, wallet.spent], [0, 1000, 0, 0]);
     assert.equal(job.status, 'pending');
     assert.deepEqual(providerRequests, [{ video_url: 'https://morphly-test.supabase.co/storage/v1/read-fixture',
       images, resolution: '720p', aspect_ratio: '9:16', remove_audio: true }]);
-    const hold = queries.find(query => query.text.includes('reserve_run'));
-    assert.deepEqual(hold.values.slice(4), ['trending', 'vidu', 'vidu', 'vidu-video-2x-v1', maxCredits]);
+    const admission = queries.find(query => query.text.includes('insert into morphly_workspace.runs'));
+    assert.deepEqual(admission.values.slice(4), ['trending', 'vidu', studioDirectTariff]);
+    assert.equal(queries.some(query => query.text.includes('reserve_run')), false);
     const polled = (await (await get('/api/jobs/' + job.id)).json()).job;
     assert.equal(polled.status, status);
     assert.equal(settled[0].credits, charge);
+    assert.equal(settled[0].result.studioBill.providerCredits, 150);
+    assert.equal(polled.output.studioBill, undefined);
     if (status === 'complete') {
       assert.match(polled.output.video, /\/studio-videos\//);
       assert.equal(polled.output.duration, 6);
@@ -203,8 +207,22 @@ test('Trending Replicate rejects under-length uploads before any credits are hel
     upload, images: ['data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(40)], resolution: '540p', consent: true });
   assert.equal(result.status, 400);
   assert.match((await result.json()).error, /5 and 180 seconds/);
-  assert.equal(queries.some(query => query.text.includes('reserve_run')), false);
+  assert.equal(queries.some(query => query.text.includes('insert into morphly_workspace.runs')), false);
   assert.deepEqual(providerRequests, []);
+});
+
+test('the scheduled sweep settles a completed offline video with no browser polling', async () => {
+  const run = { ...submitted(new Date()), tariff_version: studioDirectTariff, reserved: 0 };
+  const { get, settled } = studio({ run, actualCredits: 16 });
+  assert.equal((await get('/api/live-check')).status, 200);
+  assert.equal(settled[0].credits, studioDirectCharge(16));
+});
+
+test('missing provider credits never turn into a guessed charge', async () => {
+  const run = { ...submitted(new Date()), tariff_version: studioDirectTariff, reserved: 0 };
+  const { get, settled } = studio({ run, actualCredits: null });
+  assert.equal((await (await get('/api/jobs/' + run.id)).json()).job.status, 'pending');
+  assert.equal(settled.length, 0);
 });
 
 test('a video that never finishes, or whose link expired, is refunded', async () => {
@@ -221,8 +239,9 @@ test('a video that never finishes, or whose link expired, is refunded', async ()
   assert.equal(recent.settled.length, 0);
 });
 
-function liveStudio(session, { created = hours(0), input = {} } = {}) {
-  return studio({ session, run: { ...submitted(created), mode: 'edit', provider_job_id: '123', reserved: 179,
+function liveStudio(session, { created = hours(0), input = {}, tariff = studioDirectTariff } = {}) {
+  return studio({ session, run: { ...submitted(created), mode: 'edit', provider_job_id: '123',
+    tariff_version: tariff, reserved: tariff === studioDirectTariff ? 0 : 179,
     dispatch_input: { mode: 'edit', live: true, resolution: '720p', duration: 120, creditPrice: 1400, ...input } } });
 }
 
@@ -244,15 +263,19 @@ test('live playback reports validate frame dimensions and log once for the owner
 });
 const unix = secondsAgo => String(Math.floor(Date.now() / 1000) - secondsAgo);
 
-test('a live edit is charged 3x what the provider billed, up to its hold', async () => {
+test('a live edit debits 2x provider credits and an old session retains its quoted tariff', async () => {
   const ended = { status: 'ended', start_time: unix(60), end_time: unix(10), close_reason: 'user_end' };
   const normal = liveStudio({ ...ended, billed_seconds: 45, credits_cost: 45 });
   const { job } = await (await normal.get('/api/jobs/' + randomUUID())).json();
-  assert.deepEqual([job.status, normal.settled[0].credits, job.output.live, job.output.duration], ['complete', 67, true, 45]);
+  assert.deepEqual([job.status, normal.settled[0].credits, job.output.live, job.output.duration], ['complete', studioDirectCharge(45), true, 45]);
 
-  const over = liveStudio({ ...ended, billed_seconds: 400, credits_cost: 400 });
-  await over.get('/api/jobs/' + randomUUID());
-  assert.equal(over.settled[0].credits, 179);
+  const differentUsage = liveStudio({ ...ended, billed_seconds: 60, credits_cost: 27 });
+  await differentUsage.get('/api/jobs/' + randomUUID());
+  assert.equal(differentUsage.settled[0].credits, studioDirectCharge(27));
+
+  const old = liveStudio({ ...ended, billed_seconds: 400, credits_cost: 400 }, { tariff: 'vidu-live-3x-v1' });
+  await old.get('/api/jobs/' + randomUUID());
+  assert.equal(old.settled[0].credits, 179);
 });
 
 test('a live edit that never started is refunded, but a late bill is waited for', async () => {

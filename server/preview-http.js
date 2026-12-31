@@ -315,9 +315,14 @@ export function createPreviewHandler({ demoProvider, cloud, env = process.env, t
         if (!cloud) throw new PreviewError(503, 'Payments are unavailable.');
         return await cloud.webhook(request, route === 'payments/webhook/sandbox');
       }
-      // Called by Vercel's scheduler. It reveals nothing and is safe to repeat, so it needs no key.
+      // Vercel sends the cron secret when it has been configured.
       if (route === 'live-check' && request.method === 'GET') {
-        await cloud?.checkLive?.();
+        const expected = env.CRON_SECRET && Buffer.from('Bearer ' + env.CRON_SECRET);
+        const supplied = Buffer.from(request.headers.get('authorization') || '');
+        if (expected && (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))) {
+          throw new PreviewError(401, 'Authentication required.');
+        }
+        await cloud?.checkStudio?.();
         return send({ ok: true });
       }
       if (route === codeToolPath && url.pathname.startsWith('/api/') && origins.has(url.origin)) {

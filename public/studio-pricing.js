@@ -17,15 +17,23 @@ export const videoResolutions = Object.freeze(['540p', '720p', '1080p', '2K', '4
 export const videoDurations = Object.freeze([3, 5, 8, 10, 12, 16]);
 export const videoAspects = Object.freeze(['16:9', '9:16', '1:1', '4:3', '3:4']);
 
-// Conversion to Morphly credits. 1 Vidu credit = $0.005 and Morphly charges 2x the provider cost.
+// Conversion to Morphly credits. The standard Vidu rate is $0.005 per credit.
 // What a Morphly credit is worth depends on the price set in the admin app, given here in kobo per
 // credit, so a video costs the same in naira at any credit price. Update the rest here if it changes.
 export const viduCreditUsd = 0.005;
 export const studioMarkup = 2;
 export const ngnPerUsd = 1388;
 export const defaultCreditPrice = 1400;
-export function morphlyPerViduCredit(creditPrice = defaultCreditPrice, markup = studioMarkup) {
-  return viduCreditUsd * markup * ngnPerUsd * 100 / creditPrice;
+export const standardVideoCostKobo = viduCreditUsd * ngnPerUsd * 100;
+export const studioDirectTariff = 'vidu-direct-2x-v1';
+
+export function morphlyPerViduCredit(creditPrice = defaultCreditPrice, markup = studioMarkup, costKobo = standardVideoCostKobo) {
+  return costKobo * markup / creditPrice;
+}
+
+export function studioDirectCharge(credits, creditPrice, costKobo) {
+  if (credits == null || !Number.isFinite(Number(credits)) || Number(credits) < 0) return null;
+  return Number((Number(credits) * morphlyPerViduCredit(creditPrice, studioMarkup, costKobo)).toFixed(9));
 }
 
 export function studioDuration(value) {
@@ -42,41 +50,38 @@ export function viduVideoCredits(model, resolution, duration) {
 }
 
 // Morphly credits to reserve and (at most) charge for a configuration. At least 1, rounded up.
-export function videoCredits(model, resolution, duration, creditPrice) {
+export function videoCredits(model, resolution, duration, creditPrice, costKobo) {
   const vidu = viduVideoCredits(model, resolution, duration);
   if (vidu == null) return null;
-  return Math.max(1, Math.ceil(vidu * morphlyPerViduCredit(creditPrice)));
+  return Math.max(1, Math.ceil(vidu * morphlyPerViduCredit(creditPrice, studioMarkup, costKobo)));
 }
 
 // Morphly credits from the credits Vidu actually reports for a finished task.
 export function videoCreditsFromVidu(credits, creditPrice, markup) {
   const n = Number(credits);
-  if (!Number.isFinite(n) || n < 0) return null;
+  if (credits == null || !Number.isFinite(n) || n < 0) return null;
   return Math.max(1, Math.ceil(n * morphlyPerViduCredit(creditPrice, markup)));
 }
 
-// Live camera editing costs 1 Vidu credit per second at any resolution, and Morphly charges 3x.
-export const liveMarkup = 3;
+// Live camera editing costs 1 Vidu credit per provider-billed second.
 export const liveResolutions = Object.freeze(['720p', '1080p']);
 // A session runs until it's ended or the credits run out. Vidu's session credentials last an hour.
 export const maxLiveSeconds = 3600;
 export const minLiveSeconds = 30;
-export function liveCredits(seconds, creditPrice) {
-  return videoCreditsFromVidu(seconds, creditPrice, liveMarkup);
+export function liveCredits(seconds, creditPrice, costKobo) {
+  return Math.ceil(studioDirectCharge(seconds, creditPrice, costKobo));
 }
 
 // ---- Creative Studio "Solution" tools (separate Vidu endpoints) -------------------------------
 // These tools don't run on viduq4-preview's per-second video rates; each Vidu solution has its own
-// per-second pricing (https://platform.vidu.com/docs/overview/pricing). We reserve up front from
-// these rates and the output's length, then settle at the credits Vidu actually reports. The charge
-// can't exceed the reservation, so a rate that is too low loses money: Vidu publishes no rate for
-// Short Drama Ads or Short Play, and the gateway logs any run that cost more than it held.
+// per-second pricing (https://platform.vidu.com/pricing). These rates are for the upfront
+// balance check. The wallet is debited using the provider's final bill.
 export const studioRates = {
   mv: { '540p': 6, '720p': 8, '1080p': 10 },             // One-click AI-MV V1
   // "High" uses Vidu's MIX pipeline, whose price isn't listed. These are the viduq3-mix rates.
   mvHigh: { '540p': 24, '720p': 24, '1080p': 29 },
-  dramaads: { '720p': 30, '1080p': 40 },                 // Short Drama Ads template (estimate)
-  shortplay: { '720p': 30, '1080p': 40 },                // Narrated Drama (estimate)
+  dramaads: { '720p': 34, '1080p': 86 },                 // Short Drama Ads, Standard
+  shortplay: { '720p': 58, '1080p': 58 },                // Short Play upper estimate, both resolutions
   trending: { '540p': 12, '720p': 16, '1080p': 20 },     // One-click Trending Replicate
   edit: { '720p': 1, '1080p': 1, '2K': 1 },              // S3 Editing, uploaded video
 };
@@ -127,10 +132,10 @@ export function trackProblem(seconds, resolution, lipSync) {
 }
 
 // Morphly credits to reserve for a solution tool, or null if the tool/resolution is unknown.
-export function studioReserveCredits(mode, resolution, seconds, { creditPrice, high = false, lipSync = false } = {}) {
+export function studioReserveCredits(mode, resolution, seconds, { creditPrice, costKobo, high = false, lipSync = false } = {}) {
   const rate = studioRates[mode === 'mv' && high ? 'mvHigh' : mode]?.[resolution];
   const clamped = studioSeconds(mode, seconds);
   if (!rate || clamped == null) return null;
   const perSecond = rate + (mode === 'mv' && lipSync ? mvLipSyncRate : 0);
-  return Math.max(1, Math.ceil(perSecond * clamped * morphlyPerViduCredit(creditPrice)));
+  return Math.max(1, Math.ceil(perSecond * clamped * morphlyPerViduCredit(creditPrice, studioMarkup, costKobo)));
 }

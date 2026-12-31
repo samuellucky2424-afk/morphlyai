@@ -2,8 +2,8 @@ import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypt
 import postgres from 'postgres';
 import { modes } from '../public/modes.js';
 import { videoCredits, videoCreditsFromVidu, studioVideoModel, videoDurations, videoAspects,
-  studioReserveCredits, scriptSeconds, defaultCreditPrice, liveCredits, liveMarkup,
-  maxLiveSeconds, minLiveSeconds, morphlyPerViduCredit } from '../public/studio-pricing.js';
+  studioReserveCredits, scriptSeconds, defaultCreditPrice, liveCredits, studioMarkup, studioDirectCharge,
+  studioDirectTariff, standardVideoCostKobo, viduCreditUsd, ngnPerUsd, maxLiveSeconds, minLiveSeconds, morphlyPerViduCredit } from '../public/studio-pricing.js';
 import { videoSeconds, videoProblem, maxVideoBytes } from '../public/studio-video.js';
 import { studioTool, studioEndpoint, studioTools, studioToolOrder, isStudioVideoTool } from '../public/studio-tools.js';
 import { createVidu, viduModels, viduSettled, viduVideo, viduCredits } from './vidu.js';
@@ -51,12 +51,13 @@ function sessionToken(request) {
 }
 
 function publicJob(row) {
+  const { studioBill, ...output } = row.result ?? {};
   return {
     id: row.id, mode: row.mode, purpose: row.purpose, provider: row.provider,
     reserved: Number(row.reserved), charged: Number(row.charged),
     status: row.status === 'unknown' ? (row.provider === 'experiential' ? 'pending' : 'review')
       : terminal.has(row.status) ? row.status : 'pending',
-    output: row.result,
+    output: studioBill ? output : row.result,
     ...(row.mode === 'code' && row.dispatch_input?.codeSteps ? { steps: row.dispatch_input.codeSteps } : {}),
     ...(row.status === 'submitted' && row.dispatch_input?.fastChat
       ? { streaming: true, partial: row.dispatch_input.partial || '' } : {}),
@@ -126,6 +127,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   const sitePictures = live && inference ? createSitePictures({ inference, transport }) : null;
   // Creative Studio (Vidu) video. Live-only, and needs both the Vidu key and the service-role key
   // used to store finished videos in Supabase Storage; without either, the feature stays off.
+  const effectiveViduCreditUsd = Number(env.VIDU_BILLING_USD_PER_CREDIT) || viduCreditUsd;
+  const effectiveUsdNgn = Number(env.VIDU_BILLING_NGN_PER_USD) || ngnPerUsd;
+  const studioCostKobo = effectiveViduCreditUsd > 0 && effectiveUsdNgn > 0 && Number.isFinite(effectiveViduCreditUsd * effectiveUsdNgn)
+    ? effectiveViduCreditUsd * effectiveUsdNgn * 100 : standardVideoCostKobo;
   const vidu = live && env.VIDU_API_KEY && env.SUPABASE_SERVICE_ROLE_KEY
     ? createVidu({ key: env.VIDU_API_KEY, transport, ...(Socket && { Socket }) }) : null;
   const studioStore = vidu
@@ -443,26 +448,24 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   function studioOptions(creditPrice) {
     if (!vidu) return false;
     return {
-      creditPrice,
+      creditPrice, costKobo: studioCostKobo,
       model: studioVideoModel, durations: videoDurations, aspects: videoAspects,
       tools: studioToolOrder.map(id => ({ id, wired: studioTools[id].wired, resolutions: studioTools[id].resolutions })),
     };
   }
 
-  // Morphly credits to reserve for a Creative Studio run. The video tools price per second on the
-  // viduq4-preview rates; the solution tools (Short Drama Ads, MV, Short Play) have their own
-  // per-second rates and get their length from, respectively, the chosen duration, the uploaded
-  // audio, and the script. Reservations are conservative; settle always charges Vidu's actual cost.
-  function studioReserveFor(run, creditPrice) {
-    if (isStudioVideoTool(run.mode)) return videoCredits(studioVideoModel, run.resolution, run.duration, creditPrice);
-    if (run.mode === 'dramaads') return studioReserveCredits('dramaads', run.resolution, run.duration, { creditPrice });
+  // The quote checks affordability before dispatch. The confirmed provider bill governs the debit.
+  function studioQuote(run, creditPrice) {
+    const rate = { creditPrice, costKobo: studioCostKobo };
+    if (isStudioVideoTool(run.mode)) return videoCredits(studioVideoModel, run.resolution, run.duration, creditPrice, studioCostKobo);
+    if (run.mode === 'dramaads') return studioReserveCredits('dramaads', run.resolution, run.duration, rate);
     if (run.mode === 'mv') return studioReserveCredits('mv', run.resolution, run.audioSeconds,
-      { creditPrice, high: run.mvQuality === 'high', lipSync: run.lipSync });
+      { ...rate, high: run.mvQuality === 'high', lipSync: run.lipSync });
     if (run.mode === 'shortplay') return studioReserveCredits('shortplay', run.resolution,
-      scriptSeconds(run.scriptContent, run.ttsSpeed), { creditPrice });
-    if (run.mode === 'trending') return studioReserveCredits('trending', run.resolution, run.videoSeconds, { creditPrice });
-    if (run.mode === 'edit') return run.source === 'live' ? liveCredits(maxLiveSeconds, creditPrice)
-      : studioReserveCredits('edit', run.resolution, run.videoSeconds, { creditPrice });
+      scriptSeconds(run.scriptContent, run.ttsSpeed), rate);
+    if (run.mode === 'trending') return studioReserveCredits('trending', run.resolution, run.videoSeconds, rate);
+    if (run.mode === 'edit') return run.source === 'live' ? liveCredits(maxLiveSeconds, creditPrice, studioCostKobo)
+      : studioReserveCredits('edit', run.resolution, run.videoSeconds, rate);
     return null;
   }
 
@@ -525,11 +528,13 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const studio = Boolean(studioTool(run.mode));
     if (studio && !vidu) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
     const creditPrice = studio ? await payments.creditPrice() : hosted ? undefined : await requestPrice();
-    let credits = studio ? studioReserveFor(run, creditPrice)
+    let credits = studio ? studioQuote(run, creditPrice)
       : hosted ? reserveFor(qualityTiers.find(tier => tier.id === run.quality), run.mode)
       : creditsAt(activation ? activationCost : modes[run.mode].reserve, creditPrice);
     if (studio && !credits) throw new PreviewError(400, 'Choose a supported resolution and duration.');
-    if (credits > run.maxCredits) throw new PreviewError(409, 'The price has changed. Reload the page to see the new one.');
+    if ((studio && run.maxCredits === undefined) || credits > run.maxCredits) {
+      throw new PreviewError(409, 'The price has changed. Reload the page to see the new one.');
+    }
     const provider = studio ? 'vidu' : hosted ? 'experiential' : paid ? 'runpod' : 'demo';
     const endpoint = studio ? vidu.endpoint : hosted ? run.model : paid ? inference.endpoint : null;
     return database(async sql => {
@@ -574,8 +579,8 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         select greatest(available - referral_debit, 0) as available
         from morphly_workspace.wallets where owner_id = ${owner} and environment = ${environment}
       `;
-      // A live edit runs for as long as the wallet can pay, so hold what's there.
-      if (run.source === 'live' && Number(wallet?.available) >= liveCredits(minLiveSeconds, creditPrice)) {
+      // Use the checked balance to set a live runtime limit without debiting the wallet.
+      if (run.source === 'live' && Number(wallet?.available) >= liveCredits(minLiveSeconds, creditPrice, studioCostKobo)) {
         credits = Math.min(credits, Math.floor(Number(wallet.available)));
       }
       if (!wallet || Number(wallet.available) < credits) throw new PreviewError(402, 'There are not enough credits.');
@@ -587,12 +592,17 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
         const [thread] = await sql`select mode from morphly_workspace.conversations where owner_id = ${owner} and id = ${run.threadId}`;
         if (thread.mode !== run.mode) throw new PreviewError(409, 'This conversation uses another mode.');
       }
-      const [{ id }] = await sql`
+      const [{ id }] = await (studio ? sql`
+        insert into morphly_workspace.runs (owner_id, environment, request_id, request_hash, mode, provider,
+          endpoint_id, tariff_version, reserved)
+        values (${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, 'vidu', ${endpoint}, ${studioDirectTariff}, 0)
+        returning id
+      ` : sql`
         select morphly_workspace.reserve_run(
           ${owner}, ${environment}, ${run.requestId}, ${requestHash}, ${run.mode}, ${provider},
-          ${endpoint}, ${studio ? run.source === 'live' ? 'vidu-live-3x-v1' : 'vidu-video-2x-v1' : hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
+          ${endpoint}, ${hosted ? 'experiential-3x-usd-cent-v1' : live ? 'live-1' : 'preview-1'}, ${credits}, null
         ) as id
-      `.catch(error => {
+      `).catch(error => {
         if (error.code === 'P0002' && error.message === 'RunPod daily budget reached') {
           throw new PreviewError(429, 'Morphly reached its daily GPU budget. Try again later.');
         }
@@ -837,26 +847,36 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     const [claimed] = await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
         dispatch_input = ${sql.json({ mode: run.mode, resolution: run.resolution, duration: run.duration ?? run.videoSeconds ?? null,
-          creditPrice: run.creditPrice, sentAt: Date.now(), ...(run.upload && { upload: run.upload }) })}
+          creditPrice: run.creditPrice, costKobo: studioCostKobo, sentAt: Date.now(), ...(run.upload && { upload: run.upload }) })}
       where id = ${id} and status = 'reserved' returning id
     `);
     if (!claimed) return;
+    let task;
     try {
-      const task = await submitStudio(run, id);
-      await database(sql => sql`
-        update morphly_workspace.runs set status = 'submitted', provider_job_id = ${task}
-        where id = ${id} and status in ('dispatching','unknown')
-      `);
+      task = await submitStudio(run, id);
     } catch (error) {
       if (error.rejection) {
         const message = error.rejection === 'provider-billing'
-          ? 'The video provider account is out of funds. Your reserved credits were returned.'
-          : 'The video provider rejected the request. Your reserved credits were returned.';
+          ? 'The video provider account is out of funds. No credits were charged.'
+          : 'The video provider rejected the request. No credits were charged.';
         await refundUndelivered(owner, id, error.rejection, message);
         await discardUpload(owner, run.upload);
         return;
       }
       await database(sql => sql`update morphly_workspace.runs set status = 'unknown' where id = ${id} and status = 'dispatching'`);
+      console.warn('Morphly Studio submission unconfirmed', { runId: id, mode: run.mode });
+      return;
+    }
+    // Retry recording an accepted task, never resubmit it to Vidu.
+    const recordTask = () => database(sql => sql`
+      update morphly_workspace.runs set status = 'submitted', provider_job_id = ${task}
+      where id = ${id} and status in ('dispatching','unknown')
+    `);
+    try {
+      await recordTask().catch(recordTask);
+    } catch (error) {
+      console.error('Morphly Studio task could not be recorded', { runId: id, mode: run.mode, providerTaskId: task });
+      throw error;
     }
   }
 
@@ -905,11 +925,11 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     if (!vidu || !hasModelAccess(owner)) throw new PreviewError(503, 'Creative Studio is unavailable right now.');
     const claim = await reserve(owner, run, true);
     if (!claim.created) throw new PreviewError(409, 'This session has already started.');
-    const paidSeconds = Math.min(maxLiveSeconds, Math.floor(claim.credits / morphlyPerViduCredit(claim.creditPrice, liveMarkup)));
+    const paidSeconds = Math.min(maxLiveSeconds, Math.floor(claim.credits / morphlyPerViduCredit(claim.creditPrice, studioMarkup, studioCostKobo)));
     await database(sql => sql`
       update morphly_workspace.runs set status = 'dispatching',
         dispatch_input = ${sql.json({ mode: run.mode, live: true, resolution: run.resolution, duration: paidSeconds,
-          creditPrice: claim.creditPrice, sentAt: Date.now() })}
+          creditPrice: claim.creditPrice, costKobo: studioCostKobo, sentAt: Date.now() })}
       where id = ${claim.id} and status = 'reserved'
     `);
     let session;
@@ -918,7 +938,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     } catch (error) {
       // Nothing is billed until a browser joins, so an unanswered request can be refunded too.
       const message = (error.rejection === 'provider-billing' ? 'The video provider account is out of funds.'
-        : error.rejection ? 'The video provider rejected the request.' : 'The live session couldn’t start.') + ' Your reserved credits were returned.';
+        : error.rejection ? 'The video provider rejected the request.' : 'The live session couldn’t start.') + ' No credits were charged.';
       await refundUndelivered(owner, claim.id, error.rejection || 'live-unavailable', message);
       throw new PreviewError(502, message);
     }
@@ -954,7 +974,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
 
   // Follow a live session after the reply. The page normally ends it, but this holds the limit and
   // settles the credits even if the page is closed or altered. Setup can take a couple of minutes.
-  // This stops before the function's own 800-second limit, and checkLive follows a longer session.
+  // The minute sweep follows sessions past the function's own 800-second limit.
   async function watchLive(owner, id, seconds) {
     const deadline = Date.now() + (seconds + 120) * 1000;
     const finish = Math.min(deadline + 30000, Date.now() + 740_000);
@@ -966,17 +986,31 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     }
   }
 
-  // Check every live session. Runs once a minute.
-  async function checkLive() {
+  // Reconcile jobs even when the customer closes Studio. Live limits take priority.
+  async function checkStudio() {
     if (!vidu) return;
-    const rows = await database(sql => sql`
-      update morphly_workspace.runs set preview_polled_at = now()
-      where provider = 'vidu' and status = 'submitted' and dispatch_input->>'live' = 'true'
-        and (preview_polled_at is null or preview_polled_at < now() - interval '20 seconds')
-      returning *
-    `);
-    await Promise.allSettled(rows.map(row =>
-      reconcileLive(row, Date.now() - new Date(row.created_at).getTime() > (row.dispatch_input.duration + 120) * 1000)));
+    const [sessions, videos] = await database(async sql => {
+      const sessions = await sql`
+        update morphly_workspace.runs set preview_polled_at = now()
+        where provider = 'vidu' and status = 'submitted' and dispatch_input->>'live' = 'true'
+          and (preview_polled_at is null or preview_polled_at < now() - interval '20 seconds')
+        returning *
+      `;
+      const videos = await sql`
+        with candidates as (
+          select id from morphly_workspace.runs
+          where provider = 'vidu' and status in ('reserved', 'dispatching', 'unknown', 'submitted')
+            and dispatch_input->>'live' is distinct from 'true'
+            and (preview_polled_at is null or preview_polled_at < now() - interval '20 seconds')
+          order by preview_polled_at nulls first, created_at, id
+          limit 8 for update skip locked
+        )
+        update morphly_workspace.runs r set preview_polled_at = now()
+        from candidates where r.id = candidates.id returning r.*
+      `;
+      return [sessions, videos];
+    });
+    await Promise.allSettled([...sessions, ...videos].map(row => reconcileStudioRun(row)));
   }
 
   // Settle a live session that has ended, or end one that is past its limit.
@@ -994,19 +1028,47 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
       if (stop || started && Date.now() >= started + row.dispatch_input.duration * 1000) await vidu.endLive(row.provider_job_id);
       return;
     }
-    const seconds = Number(session.billed_seconds) || 0;
-    const cost = Number(session.credits_cost) || seconds;
-    // The bill can follow a little after the session ends.
-    if (!cost && started && Date.now() < Number(session.end_time) * 1000 + 60000) return;
+    const seconds = viduCredits({ credits: session.billed_seconds });
+    const reported = viduCredits({ credits: session.credits_cost });
+    // Give Vidu time to publish credits. Its own billed seconds are also metered at one credit/sec.
+    const ended = Number(session.end_time) * 1000;
+    if (!reported && started && (!ended || Date.now() < ended + 60_000)) return;
+    const cost = reported ?? seconds;
     if (!cost) {
       console.error('Morphly live edit ended unbilled: ' + String(session.close_reason || 'none').replace(/\W/g, '').slice(0, 40) + (started ? ' after starting' : ' before starting'));
-      await settle(row.id, 'failed', 0, { live: true, code: 'live-' + String(session.close_reason || 'ended').slice(0, 40),
-        error: (session.close_reason === 'audit_violation' ? 'The live edit didn’t pass the content check.'
-          : 'The live session ended before editing started.') + ' Your reserved credits were returned.' });
+      await settleStudio(row, 'failed', cost,
+        { live: true, code: 'live-' + String(session.close_reason || 'ended').slice(0, 40),
+          error: (session.close_reason === 'audit_violation' ? 'The live edit didn’t pass the content check.'
+            : started ? 'The provider reported no billable live edit.' : 'The live session ended before editing started.') });
       return;
     }
-    await settle(row.id, 'complete', Math.min(videoCreditsFromVidu(cost, row.dispatch_input.creditPrice, liveMarkup), Number(row.reserved)),
-      { live: true, resolution: row.dispatch_input.resolution, duration: seconds || cost, reason: session.close_reason ?? null });
+    await settleStudio(row, 'complete', cost,
+      { live: true, resolution: row.dispatch_input.resolution, duration: seconds, reason: session.close_reason ?? null });
+  }
+
+  async function settleStudio(row, status, providerCredits, output = {}) {
+    const direct = row.tariff_version === studioDirectTariff;
+    const { creditPrice, costKobo } = row.dispatch_input ?? {};
+    const markup = row.tariff_version === 'vidu-live-3x-v1' ? 3 : studioMarkup;
+    const metered = direct ? studioDirectCharge(providerCredits, creditPrice, costKobo)
+      : videoCreditsFromVidu(providerCredits, creditPrice, markup);
+    const charge = status !== 'complete' ? 0 : direct ? metered ?? 0
+      : Math.min(metered ?? Number(row.reserved), Number(row.reserved));
+    const studioBill = {
+      providerCredits, costKobo: costKobo ?? standardVideoCostKobo, creditPrice: creditPrice ?? defaultCreditPrice,
+      markup, calculatedCharge: metered, charged: charge,
+    };
+    if (providerCredits === null || (metered > charge && status === 'complete') || (providerCredits > 0 && status !== 'complete')) {
+      console.warn('Morphly Studio billing exception', { runId: row.id, mode: row.mode, status, ...studioBill });
+    }
+    const result = { ...output, studioBill };
+    if (status !== 'complete' && output.error) {
+      result.error += direct ? ' No credits were charged.' : ' Your reserved credits were returned.';
+    }
+    if (!direct) return settle(row.id, status, charge, result);
+    await database(sql => sql`
+      select morphly_workspace.settle_studio_direct(${row.id}, ${status}, ${charge}::numeric, ${sql.json(result)})
+    `);
   }
 
   async function reconcileVideo(row) {
@@ -1014,29 +1076,33 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     try {
       result = await vidu.status(row.provider_job_id);
     } catch (error) {
-      if (error.status === 404) {
-        await settle(row.id, 'failed', 0, { code: 'provider-missing', error: 'The video task could not be found.' });
+      if (error.status === 404 && (row.tariff_version !== studioDirectTariff || Date.now() - Date.parse(row.created_at) >= 120_000)) {
+        await settleStudio(row, 'failed', null, { code: 'provider-missing', error: 'The video task could not be found.' });
       }
       return 'unreachable';
     }
     if (!viduSettled(result)) return;
+    const providerCredits = viduCredits(result);
+    if (result.state === 'success' && row.tariff_version === studioDirectTariff && providerCredits === null) {
+      const firstSeen = row.dispatch_input?.missingBillSince;
+      if (!firstSeen) {
+        await database(sql => sql`
+          update morphly_workspace.runs
+          set dispatch_input = jsonb_set(dispatch_input, '{missingBillSince}', ${sql.json(Date.now())})
+          where id = ${row.id} and status = 'submitted' and dispatch_input->>'missingBillSince' is null
+        `);
+      }
+      if (!firstSeen || Date.now() - firstSeen < 120_000) return 'waiting-for-bill';
+    }
     if (result.state !== 'success') {
-      await settle(row.id, 'failed', 0, { code: 'provider-failed',
+      await settleStudio(row, 'failed', providerCredits, { code: 'provider-failed',
         error: 'The video could not be generated' + (result.err_code ? ' (' + String(result.err_code).slice(0, 40) + ')' : '') + '.' });
       return;
     }
     const video = viduVideo(result);
     if (!video) {
-      await settle(row.id, 'failed', 0, { code: 'provider-empty', error: 'The provider returned no video.' });
+      await settleStudio(row, 'failed', providerCredits, { code: 'provider-empty', error: 'The provider returned no video.' });
       return;
-    }
-    const reserved = Number(row.reserved);
-    // Charge at the credit price the run was reserved at, even if the price has changed since.
-    const credits = videoCreditsFromVidu(viduCredits(result), row.dispatch_input?.creditPrice);
-    const charge = Math.min(credits ?? reserved, reserved);
-    if (credits > reserved) {
-      console.warn('Morphly studio hold too low: ' + row.mode + ' ' + row.dispatch_input?.resolution +
-        ' cost ' + credits + ' credits but held ' + reserved);
     }
     // Vidu's URLs expire, so copy the video (and its cover) into Supabase Storage.
     // If the copy fails, fall back to the Vidu URL so the user still receives what they paid for.
@@ -1046,29 +1112,51 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
     try {
       const stored = await studioStore.fetchAndSave(video.url, `${row.owner_id}/${row.id}.mp4`, 'video/mp4');
       const cover = video.cover
-        ? await studioStore.fetchAndSave(video.cover, `${row.owner_id}/${row.id}.jpg`, 'image/jpeg').catch(() => null)
+        ? await studioStore.fetchAndSave(video.cover, `${row.owner_id}/${row.id}.jpg`, 'image/jpeg', 4000).catch(() => null)
         : null;
       output = { video: stored, cover, taskId: row.provider_job_id, stored: true, ...details };
     } catch {
       if (Date.now() - new Date(row.created_at).getTime() > videoLinkLife) {
-        await settle(row.id, 'failed', 0, { code: 'provider-expired',
-          error: 'The video expired before it could be saved. Your reserved credits were returned.' });
+        await settleStudio(row, 'failed', providerCredits, { code: 'provider-expired',
+          error: 'The video expired before it could be saved.' });
         return;
       }
       output = { video: video.url, cover: video.cover, taskId: row.provider_job_id, stored: false, expires: true, ...details };
     }
-    await settle(row.id, 'complete', charge, output);
+    await settleStudio(row, 'complete', providerCredits, output);
+  }
+
+  async function reconcileStudioRun(row, cancel = false) {
+    const age = Date.now() - new Date(row.created_at).getTime();
+    if (row.status === 'reserved' && age > 35_000) await settleStudio(row, 'failed', 0);
+    if (['dispatching', 'unknown'].includes(row.status) && age > 120_000) {
+      const billing = row.tariff_version === studioDirectTariff ? 'No credits were charged.' : 'Your reserved credits were returned.';
+      await refundUndelivered(row.owner_id, row.id, 'gateway-unconfirmed', 'The provider request could not be confirmed. ' + billing);
+    }
+    if (row.status === 'submitted') {
+      const session = row.dispatch_input?.live === true;
+      const outcome = session
+        ? await reconcileLive(row, cancel || age > (row.dispatch_input.duration + 120) * 1000)
+        : await reconcileVideo(row);
+      // Keep new jobs eligible until Vidu returns an authoritative result, including after a slow render.
+      const waitLonger = row.tariff_version === studioDirectTariff || outcome === 'unreachable' || session;
+      const timeout = waitLonger ? videoLinkLife : ['edit', 'trending'].includes(row.mode) ? 7_200_000 : 1_200_000;
+      if (age > timeout && outcome !== 'waiting-for-bill') {
+        const latest = await getRun(row.owner_id, row.id);
+        if (!terminal.has(latest.status)) {
+          await settleStudio(latest, 'failed', null, { code: 'gateway-timeout', error: 'The provider did not confirm a finished video.' });
+        }
+      }
+    }
+    const current = await getRun(row.owner_id, row.id);
+    if (terminal.has(current.status)) await discardUpload(row.owner_id, row.dispatch_input?.upload);
+    return current;
   }
 
   async function inspectVideo(row, cancel) {
-    const age = Date.now() - new Date(row.created_at).getTime();
     const session = row.dispatch_input?.live === true;
     if (cancel && !session && !terminal.has(row.status)) throw new PreviewError(409, 'This video is already being generated.');
-    if (row.status === 'reserved' && age > 35000) await settle(row.id, 'failed');
-    if (['dispatching', 'unknown'].includes(row.status) && age > 120000) {
-      await refundUndelivered(row.owner_id, row.id, 'gateway-unconfirmed',
-        'The video provider did not accept the request. Your reserved credits were returned.');
-    }
+    let current = row;
     if (row.status === 'submitted') {
       const [poll] = await database(sql => sql`
         update morphly_workspace.runs set preview_polled_at = now()
@@ -1076,19 +1164,10 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
           and (${cancel} or preview_polled_at is null or preview_polled_at < now() - interval '3 seconds')
         returning id
       `);
-      if (poll) {
-        // Ask Vidu before giving up: the video may have finished while the page was closed.
-        const outcome = session ? await reconcileLive(row, cancel || age > (row.dispatch_input.duration + 120) * 1000) : await reconcileVideo(row);
-        // Uploaded video edits and replications can cover several minutes of footage.
-        const renderTimeout = ['edit', 'trending'].includes(row.mode) ? 7_200_000 : 1_200_000;
-        if (age > (outcome === 'unreachable' || session ? videoLinkLife : renderTimeout)) {
-          // This has no effect once the run is settled.
-          await settle(row.id, 'failed', 0, { code: 'gateway-timeout', error: 'The video took too long. Your reserved credits were returned.' });
-        }
-      }
+      current = poll ? await reconcileStudioRun(row, cancel) : await getRun(row.owner_id, row.id);
+    } else if (!terminal.has(row.status)) {
+      current = await reconcileStudioRun(row);
     }
-    const current = await getRun(row.owner_id, row.id);
-    if (terminal.has(current.status)) await discardUpload(row.owner_id, row.dispatch_input?.upload);
     return send({ job: publicJob(current), wallet: await walletSnapshot(row.owner_id) });
   }
 
@@ -1537,7 +1616,7 @@ export function createPreviewCloud({ demoProvider, env = process.env, makePool =
   }
 
   return {
-    checkLive,
+    checkStudio,
     ...(codeTools && { tool: runTool }),
     webhook: (request, sandbox) => (sandbox ? sandboxPayments : payments).webhook(request),
     async readiness() {

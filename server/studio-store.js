@@ -1,7 +1,7 @@
 // Supabase Storage for Creative Studio. Calls use the service-role key, which bypasses the buckets'
 // row-level security.
 //
-// Finished videos go in a public bucket: Vidu's own download links expire after 24 hours, so a video
+// Finished videos go in a public bucket: Vidu's own download links expire, so a video
 // (and its cover frame) is copied here for a stable, CDN-served URL. Source videos for Video Edit go
 // in a private bucket, straight from the browser, and are removed once the edit ends.
 const bucket = 'studio-videos';
@@ -34,8 +34,8 @@ export function createStudioStore({ url, key, transport = fetch }) {
 
   // Download from a (short-lived) source URL and store it, returning the stable public URL. The time
   // limit leaves room to record the run before the request that copies a long video runs out.
-  async function fetchAndSave(sourceUrl, path, contentType) {
-    const signal = AbortSignal.timeout(40000);
+  async function fetchAndSave(sourceUrl, path, contentType, timeout = 32_000) {
+    const signal = AbortSignal.timeout(timeout);
     const source = await transport(sourceUrl, { signal });
     if (!source.ok) throw new Error(`Could not fetch the generated media (${source.status}).`);
     const bytes = Buffer.from(await source.arrayBuffer());

@@ -48,7 +48,7 @@ const modes = studioToolOrder.map(id => ({ ...studioTools[id], ...toolMeta[id] }
 const toolById = id => modes.find(m => m.id === id);
 
 let account = null, wallet = null, serverTools = null, live = false, loaded = false;
-let selected = 'video', formState = {}, fileState = {}, creations = [], creationsFailed = false, following = null, creditPrice, currentPage = 'studio', busy = false, lastOutput = null, toastTimer;
+let selected = 'video', formState = {}, fileState = {}, creations = [], creationsFailed = false, following = null, creditPrice, videoCostKobo, currentPage = 'studio', busy = false, lastOutput = null, toastTimer;
 let liveSession = null; // The live camera edit in progress, if any.
 
 function mode() { return toolById(selected); }
@@ -79,6 +79,7 @@ async function api(path, body) {
   if (result.model?.video) {
     serverTools = result.model.video.tools || serverTools;
     creditPrice = result.model.video.creditPrice || creditPrice;
+    videoCostKobo = result.model.video.costKobo || videoCostKobo;
   }
   if (result.wallet) { wallet = result.wallet; renderWallet(); }
   return result;
@@ -117,24 +118,24 @@ const narrationSpeed = st => st.speed === 'Slow' ? 1 : st.speed === 'Fast' ? 1.5
 function finite(cost) { return Number.isFinite(cost) ? cost : null; }
 function estimate() {
   const st = state();
-  if (isStudioVideoTool(selected)) return finite(videoCredits(studioVideoModel, st.resolution, durationInt(st.duration), creditPrice));
+  if (isStudioVideoTool(selected)) return finite(videoCredits(studioVideoModel, st.resolution, durationInt(st.duration), creditPrice, videoCostKobo));
   // Solution tools price per second on their own rates; their length comes from the chosen duration,
   // the uploaded audio, or the script. Returns null until that length is known, so the UI can prompt.
-  if (selected === 'dramaads') return finite(studioReserveCredits('dramaads', st.resolution, parseInt(st.duration, 10), { creditPrice }));
+  if (selected === 'dramaads') return finite(studioReserveCredits('dramaads', st.resolution, parseInt(st.duration, 10), { creditPrice, costKobo: videoCostKobo }));
   if (selected === 'mv') {
     const s = files().track?.[0]?.seconds;
-    return s ? finite(studioReserveCredits('mv', st.resolution, s, { creditPrice, high: st.quality === 'High', lipSync: st.lipSync })) : null;
+    return s ? finite(studioReserveCredits('mv', st.resolution, s, { creditPrice, costKobo: videoCostKobo, high: st.quality === 'High', lipSync: st.lipSync })) : null;
   }
   if (selected === 'shortplay') return st.script?.trim()
-    ? finite(studioReserveCredits('shortplay', st.resolution, scriptSeconds(st.script, narrationSpeed(st)), { creditPrice })) : null;
-  if (selected === 'trending') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('trending', st.resolution, s, { creditPrice })) : null; }
-  if (isLiveEdit()) return finite(liveCredits(maxLiveSeconds, creditPrice));
-  if (selected === 'edit') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('edit', st.resolution, s, { creditPrice })) : null; }
+    ? finite(studioReserveCredits('shortplay', st.resolution, scriptSeconds(st.script, narrationSpeed(st)), { creditPrice, costKobo: videoCostKobo })) : null;
+  if (selected === 'trending') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('trending', st.resolution, s, { creditPrice, costKobo: videoCostKobo })) : null; }
+  if (isLiveEdit()) return finite(liveCredits(maxLiveSeconds, creditPrice, videoCostKobo));
+  if (selected === 'edit') { const s = files().video?.[0]?.seconds; return s ? finite(studioReserveCredits('edit', st.resolution, s, { creditPrice, costKobo: videoCostKobo })) : null; }
   return null;
 }
 const isLiveEdit = () => selected === 'edit' && state().source === 'Live camera';
 // The credits needed to start. A live edit then runs for as long as the wallet can pay.
-const needed = cost => isLiveEdit() ? liveCredits(minLiveSeconds, creditPrice) : cost;
+const needed = cost => isLiveEdit() ? liveCredits(minLiveSeconds, creditPrice, videoCostKobo) : cost;
 function renderEstimate() {
   const wired = toolWired(selected);
   const cost = estimate();
@@ -152,7 +153,7 @@ function renderEstimate() {
       : 'Choose a resolution and duration.';
     return;
   }
-  $('estimateValue').textContent = isLiveEdit() ? 'About ' + (cost / maxLiveSeconds * 60).toFixed(0) + ' credits a minute' : 'Up to ' + cost.toLocaleString() + ' credits';
+  $('estimateValue').textContent = isLiveEdit() ? 'About ' + (cost / maxLiveSeconds * 60).toFixed(0) + ' credits a minute' : 'Estimated ' + cost.toLocaleString() + ' credits';
   const short = wallet && wallet.available < needed(cost);
   $('estimateNote').textContent = short ? 'Not enough credits — add more on Morphly.'
     : isLiveEdit() ? 'Runs until you end it or your credits run out.' : 'Charged only for what the video uses.';
@@ -394,8 +395,8 @@ async function generate() {
       toast('Video ready.');
     } else {
       const text = job.output?.error || (job.status === 'cancelled'
-        ? 'Generation was cancelled. Your reserved credits were returned.'
-        : 'The video could not be generated. Your reserved credits were returned.');
+        ? 'Generation was cancelled. No credits were charged.'
+        : 'The video could not be generated. No credits were charged.');
       toast(text);
       renderPreview();
     }
@@ -417,7 +418,7 @@ async function generate() {
   }
 }
 
-// Run a live camera edit: hold the credits, join the session, then settle for the time used.
+// Run a live camera edit within the checked balance and charge after the provider reports usage.
 async function goLive() {
   busy = true; lastOutput = null;
   renderForm();
@@ -478,9 +479,9 @@ async function goLive() {
     } else renderPreview();
     toast(job.status === 'complete'
       ? (outcome.reason === 'audit' ? 'The edit didn’t pass the content check, so the session ended. ' : outcome.reason === 'limit' ? limit < maxLiveSeconds ? 'Your credits ran out, so the session ended. ' : 'One session can last an hour. Start another to continue. ' : 'Session ended. ') + Number(job.charged).toLocaleString() + ' credits used.'
-      : job.output?.error || 'The live session ended. Your reserved credits were returned.');
+      : job.output?.error || 'The live session ended. Check your wallet for the final charge.');
   } catch (error) {
-    toast(error.status || !jobId ? error.message : 'Connection interrupted. Unused credits are returned when the session ends.');
+    toast(error.status || !jobId ? error.message : 'Connection interrupted. Check My creations for your session status and wallet for the final charge.');
     if (!lastOutput) renderPreview();
   } finally {
     resetFullscreen();
@@ -854,12 +855,13 @@ function openReview() {
     ['Resolution', st.resolution], ['Duration', sourceVideo && !isLiveEdit() ? clockTime(sourceVideo.seconds) : st.duration],
     ['Length', isLiveEdit() && 'Until you end it, up to 1 hour'], ['Price', isLiveEdit() && 'About ' + (cost / maxLiveSeconds * 60).toFixed(0) + ' credits a minute'],
     ['Aspect ratio', st.ratio], ['Sound', selected !== 'edit' && ((selected === 'avatar' || st.audio) ? 'On' : 'Off')],
-    ['Credit hold', isLiveEdit() ? Math.min(cost, Math.floor(wallet?.available ?? cost)).toLocaleString() + ' credits' : 'Up to ' + cost.toLocaleString() + ' credits'],
+    [isLiveEdit() ? 'Session budget' : 'Estimated charge',
+      (isLiveEdit() ? Math.min(cost, Math.floor(wallet?.available ?? cost)) : cost).toLocaleString() + ' credits'],
   ];
   $('review').innerHTML = detail.filter(x => x[1]).map(x => '<div><span>' + esc(x[0]) + '</span><strong>' + esc(x[1]) + '</strong></div>').join('');
   $('modalNote').textContent = isLiveEdit()
-    ? 'Your camera is sent to Vidu to be edited. Morphly holds enough credits for the longest session, charges only for the time the edited picture plays, and returns the rest when you end it.'
-    : 'Confirm the details below. Generating holds credits from your wallet and charges only what the video costs.';
+    ? 'Your camera is sent to Vidu. Morphly checks your balance before starting and charges 2× the provider’s reported usage after the session ends.'
+    : 'Morphly checks your balance before starting. When Vidu reports the completed video’s cost, your wallet is charged 2× that amount. The final charge can differ from the estimate.';
   $('confirmText').textContent = isLiveEdit() ? 'Start live edit' : mode().verb;
   $('modalBackdrop').hidden = false; $('closeModal').focus();
 }

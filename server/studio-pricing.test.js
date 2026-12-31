@@ -42,12 +42,12 @@ test('studioDuration clamps to the 3-16 second range', () => {
 
 test('studioReserveCredits prices the solution tools per second and rounds up', async () => {
   const { studioReserveCredits, studioSeconds, scriptSeconds, morphlyPerViduCredit } = await import('../public/studio-pricing.js');
-  // Short Drama Ads at 1080p = 40 credits/s; 15s => 600 Vidu credits.
-  assert.equal(studioReserveCredits('dramaads', '1080p', 15), Math.ceil(40 * 15 * morphlyPerViduCredit()));
+  // The Standard 1080p Short Drama Ads rate is 86 Vidu credits/sec.
+  assert.equal(studioReserveCredits('dramaads', '1080p', 15), Math.ceil(86 * 15 * morphlyPerViduCredit()));
   // Music Video at 1080p = 10 credits/s.
   assert.equal(studioReserveCredits('mv', '1080p', 30), Math.ceil(10 * 30 * morphlyPerViduCredit()));
-  // Short Play at 720p = 30 credits/s; length comes from the script.
-  assert.equal(studioReserveCredits('shortplay', '720p', 60), Math.ceil(30 * 60 * morphlyPerViduCredit()));
+  // Short Play uses the published upper rate in its quote; length comes from the script.
+  assert.equal(studioReserveCredits('shortplay', '720p', 60), Math.ceil(58 * 60 * morphlyPerViduCredit()));
   // Unknown tool/resolution => null.
   assert.equal(studioReserveCredits('mv', '2K', 30), null);
   assert.equal(studioReserveCredits('nope', '1080p', 10), null);
@@ -129,11 +129,15 @@ test('audioSeconds measures WAV, MP3, AAC and M4A tracks', async () => {
   assert.equal(audioSeconds(new Uint8Array(500)), null);
 });
 
-test('live edits charge 3x and uploaded edits 2x the provider cost, at any credit price', async () => {
-  const { liveCredits, studioReserveCredits } = await import('../public/studio-pricing.js');
+test('new live and offline edits quote the same 2x provider rate', async () => {
+  const { liveCredits, studioReserveCredits, studioDirectCharge } = await import('../public/studio-pricing.js');
   // Both cost 1 Vidu credit, or 0.005 USD, per second.
-  assert.equal(liveCredits(60), Math.ceil(60 * 0.005 * 3 * 1388 / 14));
-  assert.equal(liveCredits(60, 3000), Math.ceil(60 * 0.005 * 3 * 1388 / 30));
+  assert.equal(liveCredits(60), Math.ceil(60 * 0.005 * 2 * 1388 / 14));
+  assert.equal(liveCredits(60, 3000), Math.ceil(60 * 0.005 * 2 * 1388 / 30));
   assert.equal(studioReserveCredits('edit', '1080p', 60), Math.ceil(60 * 0.005 * 2 * 1388 / 14));
   assert.equal(studioReserveCredits('edit', '4K', 60), null);
+  assert.equal(studioDirectCharge(60, 3000), 27.76);
+  assert.equal(studioDirectCharge(60, 3000, 600), 24);
+  assert.equal(studioDirectCharge(null, 3000), null);
+  assert.equal(studioDirectCharge(0, 3000), 0);
 });

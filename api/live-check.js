@@ -1,2 +1,2 @@
-// Runs every minute (see vercel.json) to end live camera edits that have used up their credits.
+// Runs every minute to enforce live camera limits and settle Studio bills.
 export { default } from './gateway.js';

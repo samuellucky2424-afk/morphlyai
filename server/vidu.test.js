@@ -99,6 +99,9 @@ test('helpers clamp inputs and read a creations result', () => {
   assert.equal(viduCredits({ credits: 4 }), 4);
   assert.equal(viduCredits({ credits: -1 }), null);
   assert.equal(viduCredits({}), null);
+  assert.equal(viduCredits({ credits: null }), null);
+  assert.equal(viduCredits({ credits: '' }), null);
+  assert.equal(viduCredits({ credits: 0 }), 0);
 });
 
 test('submitMv posts images + audio to the MV endpoint and returns the task id', async () => {

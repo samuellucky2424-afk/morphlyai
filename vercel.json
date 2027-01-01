@@ -18,7 +18,7 @@
       "statusCode": 308
     },
     {
-      "source": "/features/:feature(chat|deep-reasoning|web-research|website-builder|templates)",
+      "source": "/features/:feature(chat|deep-reasoning|web-research|website-builder|templates|ai-video-generator|trending-video-replicate|live-video-editing)",
       "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }],
       "destination": "https://ai.morphly.fun/features/:feature",
       "statusCode": 308
@@ -30,7 +30,7 @@
       "statusCode": 303
     },
     {
-      "source": "/:path((?!(?:api/payments/webhook(?:/sandbox)?|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing|privacy|terms|acceptable-use|refunds|robots\\.txt|sitemap\\.xml|marketing\\.(?:css|js)|instrument-serif\\.woff2)$).+)",
+      "source": "/:path((?!(?:api/payments/webhook(?:/sandbox)?|features/(?:chat|deep-reasoning|web-research|website-builder|templates|ai-video-generator|trending-video-replicate|live-video-editing)|pricing|privacy|terms|acceptable-use|refunds|robots\\.txt|sitemap\\.xml|marketing\\.(?:css|js)|instrument-serif\\.woff2)$).+)",
       "has": [{ "type": "host", "value": "morphly-ai-demo.vercel.app" }],
       "destination": "https://morphly-ai-demo-lus-projects-b2662b64.vercel.app",
       "statusCode": 303
@@ -39,7 +39,7 @@
   "rewrites": [
     { "source": "/", "destination": "/workspace.html" },
     { "source": "/welcome", "has": [{ "type": "host", "value": "ai.morphly.fun" }], "destination": "/marketing-home.html" },
-    { "source": "/features/:feature(chat|deep-reasoning|web-research|website-builder|templates)", "has": [{ "type": "host", "value": "ai.morphly.fun" }], "destination": "/marketing-:feature.html" },
+    { "source": "/features/:feature(chat|deep-reasoning|web-research|website-builder|templates|ai-video-generator|trending-video-replicate|live-video-editing)", "has": [{ "type": "host", "value": "ai.morphly.fun" }], "destination": "/marketing-:feature.html" },
     { "source": "/pricing", "has": [{ "type": "host", "value": "ai.morphly.fun" }], "destination": "/marketing-pricing.html" },
     { "source": "/privacy", "destination": "/privacy.html" },
     { "source": "/terms", "destination": "/terms.html" },
@@ -78,13 +78,13 @@
       { "key": "Referrer-Policy", "value": "no-referrer" }
     ]
   }, {
-    "source": "/:path(welcome|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing)",
+    "source": "/:path(welcome|features/(?:chat|deep-reasoning|web-research|website-builder|templates|ai-video-generator|trending-video-replicate|live-video-editing)|pricing)",
     "has": [{ "type": "host", "value": "ai.morphly.fun" }],
     "headers": [
       { "key": "Content-Security-Policy", "value": "default-src 'none'; script-src 'self' https://*.clarity.ms; style-src 'self'; font-src 'self'; img-src 'self' data: https://*.clarity.ms https://c.bing.com; manifest-src 'self'; connect-src 'self' https://*.clarity.ms https://c.bing.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" }
     ]
   }, {
-    "source": "/:path((?!(?:welcome|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing|robots\\.txt|sitemap\\.xml|studio|studio\\.html)$).*)",
+    "source": "/:path((?!(?:welcome|features/(?:chat|deep-reasoning|web-research|website-builder|templates|ai-video-generator|trending-video-replicate|live-video-editing)|pricing|robots\\.txt|sitemap\\.xml|morphly-social\\.png|studio|studio\\.html)$).*)",
     "headers": [
       { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
       { "key": "Content-Security-Policy", "value": "default-src 'none'; script-src 'self'; style-src 'self' 'sha256-53u98yLxuMz6RWR9GMk3QSn04kQ2NalS8bfsJrgxTok='; font-src 'self'; img-src 'self' data: blob: https://image.runpod.ai https://*.supabase.co; media-src 'self' blob: https://*.supabase.co; manifest-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'" }
@@ -97,7 +97,7 @@
       { "key": "Content-Security-Policy", "value": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: https:; manifest-src 'self'; connect-src 'self' https://hciwyfbmslmqfdmtwcwj.supabase.co wss://api.vidu.com https://*.aliyuncs.com wss://*.aliyuncs.com https://slsrole.alicdn.com https://time.akamai.com https://*.alivecdn.com; worker-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'" }
     ]
   }, {
-    "source": "/:path(welcome|features/(?:chat|deep-reasoning|web-research|website-builder|templates)|pricing)",
+    "source": "/:path(welcome|features/(?:chat|deep-reasoning|web-research|website-builder|templates|ai-video-generator|trending-video-replicate|live-video-editing)|pricing)",
     "missing": [{ "type": "host", "value": "ai.morphly.fun" }],
     "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }]
   }]

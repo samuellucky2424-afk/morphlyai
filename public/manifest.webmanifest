@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Morphly",
   "short_name": "Morphly",
-  "description": "AI chat, web research with sources, and a website builder.",
+  "description": "AI chat, web research with sources, website building, and creative video tools.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

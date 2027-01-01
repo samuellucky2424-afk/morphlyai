@@ -7,8 +7,10 @@ import { features } from './pages.mjs';
 const origin = 'https://ai.morphly.fun';
 const homePath = '/welcome';
 const workspace = '/';
+const socialImage = origin + '/morphly-social.png';
 const output = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('../public/', import.meta.url));
 const env = process.env;
+const indexNowKey = /^[a-zA-Z0-9-]{8,128}$/.test(env.MORPHLY_INDEXNOW_KEY ?? '') ? env.MORPHLY_INDEXNOW_KEY : null;
 
 function escape(value) {
   return value.replace(/[&<>"']/g, character => ({
@@ -31,6 +33,34 @@ function workspaceLink(mode) {
   return mode ? workspace + '?mode=' + mode : workspace;
 }
 
+function pageSchema(path, title, description) {
+  const site = origin + '/#website';
+  const publisher = origin + '/#organization';
+  const page = { '@type': 'WebPage', '@id': origin + path + '#webpage', url: origin + path, name: title,
+    description, isPartOf: { '@id': site }, inLanguage: 'en' };
+  const graph = [
+    { '@type': 'Organization', '@id': publisher, name: 'Morphly', url: origin + homePath, logo: origin + '/morphly-icon-512.png' },
+    { '@type': 'WebSite', '@id': site, name: 'Morphly', url: origin + '/', publisher: { '@id': publisher }, inLanguage: 'en' },
+    page,
+  ];
+  if (path === homePath) {
+    const app = { '@type': 'WebApplication', '@id': origin + '/#application', name: 'Morphly', url: origin + homePath,
+      applicationCategory: 'MultimediaApplication', operatingSystem: 'Web browser',
+      description, publisher: { '@id': publisher }, featureList: features.map(feature => feature.name) };
+    page.mainEntity = { '@id': app['@id'] };
+    graph.push(app);
+  } else {
+    const breadcrumb = origin + path + '#breadcrumb';
+    page.breadcrumb = { '@id': breadcrumb };
+    graph.push({ '@type': 'BreadcrumbList', '@id': breadcrumb, itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Morphly', item: origin + homePath },
+      { '@type': 'ListItem', position: 2, name: features.find(feature => '/features/' + feature.slug === path)?.name ?? 'Pricing',
+        item: origin + path },
+    ] });
+  }
+  return JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c');
+}
+
 function frame({ path, title, description, body }) {
   const canonical = origin + path;
   const pageTitle = escape(title + ' | Morphly');
@@ -42,6 +72,7 @@ function frame({ path, title, description, body }) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${pageTitle}</title>
   <meta name="description" content="${summary}">
+  <meta name="robots" content="max-image-preview:large">
   <link rel="canonical" href="${canonical}">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/morphly-icon-32.png" sizes="32x32" type="image/png">
@@ -52,6 +83,16 @@ function frame({ path, title, description, body }) {
   <meta property="og:title" content="${pageTitle}">
   <meta property="og:description" content="${summary}">
   <meta property="og:url" content="${canonical}">
+  <meta property="og:image" content="${socialImage}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Morphly AI Chat, Web Research and Creative Studio">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${pageTitle}">
+  <meta name="twitter:description" content="${summary}">
+  <meta name="twitter:image" content="${socialImage}">
+  <meta name="twitter:image:alt" content="Morphly AI Chat, Web Research and Creative Studio">
+  <script type="application/ld+json">${pageSchema(path, title, description)}</script>
   ${path === homePath ? verification('google-site-verification', env.MORPHLY_GOOGLE_SITE_VERIFICATION) : ''}
   ${path === homePath ? verification('msvalidate.01', env.MORPHLY_BING_SITE_VERIFICATION) : ''}
   <link rel="preload" href="/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
@@ -66,6 +107,7 @@ function frame({ path, title, description, body }) {
     <a class="wordmark" href="${homePath}"><img class="wordmark-logo" src="/morphly-logo.png" alt="Morphly" width="135" height="30"></a>
     <nav aria-label="Main navigation">
       <a href="${homePath}#features">Features</a>
+      <a href="/features/ai-video-generator"${path === '/features/ai-video-generator' ? ' aria-current="page"' : ''}>Creative Studio</a>
       <a href="/pricing"${path === '/pricing' ? ' aria-current="page"' : ''}>Pricing</a>
       <a class="button button-small" href="${workspace}">Open workspace <span aria-hidden="true">↗︎</span></a>
     </nav>
@@ -107,12 +149,12 @@ function featureLinks(items) {
 
 const home = frame({
   path: homePath,
-  title: 'AI Chat, Web Research, and Website Builder',
-  description: 'Use Morphly for AI chat, web research with source links, and website previews. Eligible accounts receive 100 free signup credits.',
+  title: 'AI Chat, Web Research, Website Builder and Video Tools',
+  description: 'Chat with AI, research the web with source links, build websites with live previews, and generate or edit videos in Morphly. Pay as you go with credits.',
   body: `<section class="hero">
     <div class="hero-copy">
-      <h1>Ask better questions. <em>Make things.</em></h1>
-      <p>Use Morphly AI Chat to write, research with source links, and build a website you can preview. Eligible new accounts receive 100 free credits.</p>
+      <h1>AI chat, research, <em>and creative tools.</em></h1>
+      <p>Write with AI, research the web with source links, preview a website, or generate and edit video. Eligible new accounts receive 100 free credits.</p>
       <div class="actions"><a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗︎</span></a>
       <a class="quiet-link" href="#features">Explore features <span aria-hidden="true">↓</span></a></div>
     </div>
@@ -147,27 +189,30 @@ const home = frame({
 });
 
 function featurePage(feature) {
-  const { name, title, slug, mode, heading, description, intro, prompt, uses } = feature;
+  const { name, title, slug, mode, studioHref, heading, description, intro, prompt, uses } = feature;
+  const related = features.filter(item => item.slug !== slug);
+  const matching = related.filter(item => Boolean(item.studioHref) === Boolean(studioHref));
+  const other = related.filter(item => Boolean(item.studioHref) !== Boolean(studioHref));
   return frame({
     path: '/features/' + slug,
     title, description,
     body: `<section class="feature-hero">
       <div><a class="crumb" href="${homePath}#features">← All features</a>
       <h1>${escape(heading)}</h1><p>${escape(intro)}</p>
-      <a class="button" href="${workspaceLink(mode)}">Open ${escape(name)} <span aria-hidden="true">↗︎</span></a></div>
+      <a class="button" href="${studioHref ?? workspaceLink(mode)}">Open ${studioHref ? 'Creative Studio' : escape(name)} <span aria-hidden="true">↗︎</span></a></div>
       <aside class="prompt-example"><h2>Try this prompt</h2><blockquote>${escape(prompt)}</blockquote></aside>
     </section>
     <section class="section"><h2>How to use ${escape(name)}</h2>
       <ol class="use-list">${uses.map(([label, detail]) => `<li><h3>${escape(label)}</h3><p>${escape(detail)}</p></li>`).join('')}</ol>
     </section>
-    <section class="section related"><h2>Explore more</h2>${featureLinks(features.filter(item => item.slug !== slug))}</section>`,
+    <section class="section related"><h2>Explore more</h2>${featureLinks([...matching, ...other].slice(0, 4))}</section>`,
   });
 }
 
 const pricing = frame({
   path: '/pricing',
   title: 'Pay-as-you-go AI Credits',
-  description: 'See how Morphly credits work, how to top up your wallet, and where to review usage.',
+  description: 'See how Morphly’s pay-as-you-go AI credits work for chat, research, website building, and video. Top up in naira and review your usage.',
   body: `<section class="feature-hero"><div><h1>Credits when you need them.</h1>
     <p>Morphly uses a pay-as-you-go wallet. Eligible new accounts receive 100 free credits and can top up when needed.</p>
     <a class="button" href="${workspace}">Open workspace <span aria-hidden="true">↗︎</span></a></div>
@@ -179,7 +224,8 @@ const pricing = frame({
     <ol class="use-list">
       <li><h3>Choose a top-up</h3><p>Sign in, open Wallet, and choose how many credits to add. Checkout is available for eligible accounts.</p></li>
       ${textPricing}
-      <li><h3>Check your wallet</h3><p>See what’s available, what’s reserved for active requests, and your recent usage.</p></li>
+      <li><h3>Pay for video generation and Live Edit</h3><p>Creative Studio checks your balance before starting. It bills the final provider usage at twice the provider cost.</p></li>
+      <li><h3>Check your wallet</h3><p>Review your available balance and recent charges in the usage ledger.</p></li>
     </ol></section>`,
 });
 
@@ -200,9 +246,11 @@ const robots = [
   'Allow: /$',
   ...pages.map(({ path }) => 'Allow: ' + path + '$'),
   'Allow: /privacy$', 'Allow: /terms$', 'Allow: /acceptable-use$', 'Allow: /refunds$',
-  'Allow: /sitemap.xml$', 'Allow: /marketing.css$', 'Allow: /marketing.js$', 'Allow: /instrument-serif.woff2$',
+  'Allow: /robots.txt$', 'Allow: /sitemap.xml$', 'Allow: /marketing.css$', 'Allow: /marketing.js$',
+  'Allow: /pricing.js$', 'Allow: /credits.js$', 'Allow: /modes.js$', 'Allow: /api/prices$', 'Allow: /instrument-serif.woff2$',
   'Allow: /manifest.webmanifest$', 'Allow: /morphly-icon-180.png$', 'Allow: /morphly-icon-192.png$', 'Allow: /morphly-icon-512.png$',
-  'Allow: /morphly-icon-32.png$', 'Allow: /morphly-logo.png$',
+  'Allow: /morphly-icon-32.png$', 'Allow: /morphly-logo.png$', 'Allow: /morphly-social.png$',
+  ...(indexNowKey ? ['Allow: /' + indexNowKey + '.txt$'] : []),
   'Sitemap: ' + origin + '/sitemap.xml',
 ].join('\n') + '\n';
 
@@ -226,6 +274,7 @@ await Promise.all([
   writeFile(resolve(output, 'studio.html'), studioHtml),
   writeFile(resolve(output, 'robots.txt'), robots),
   writeFile(resolve(output, 'sitemap.xml'), sitemap),
+  ...(indexNowKey ? [writeFile(resolve(output, indexNowKey + '.txt'), indexNowKey)] : []),
   copyFile(new URL('../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', import.meta.url),
     resolve(output, 'vendor-markdown-it.js')),
   copyFile(new URL('../node_modules/markdown-it/LICENSE', import.meta.url), resolve(output, 'vendor-markdown-it-license.txt')),

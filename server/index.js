@@ -38,6 +38,7 @@ const staticFiles = new Map([
   ['/morphly-icon-192.png', 'morphly-icon-192.png', 'image/png'],
   ['/morphly-icon-512.png', 'morphly-icon-512.png', 'image/png'],
   ['/morphly-logo.png', 'morphly-logo.png', 'image/png'],
+  ['/morphly-social.png', 'morphly-social.png', 'image/png'],
   ['/styles.css', 'styles.css', 'text/css; charset=utf-8'],
   ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
   ['/modes.js', 'modes.js', 'text/javascript; charset=utf-8'],
